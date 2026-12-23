@@ -215,9 +215,14 @@ mod tests {
         let found = find_in(&links, &by, 5);
         let folders = find_in(&links, &OpenedBy::Explorer, 5);
         let one = find_in(&links, &by, 1);
+        // A link gives the long form of a path, and the temporary folder may be in the short one.
+        let whole = |path: &Path| path.canonicalize().unwrap();
+        let all = |found: Result<Vec<PathBuf>>| -> Vec<PathBuf> {
+            found.unwrap().iter().map(|path| whole(path)).collect()
+        };
+        assert_eq!(all(found), [whole(&new), whole(&old)]);
+        assert_eq!(all(folders), [whole(&inside)]);
+        assert_eq!(all(one), [whole(&new)]);
         std::fs::remove_dir_all(&folder).unwrap();
-        assert_eq!(found.unwrap(), [new.clone(), old]);
-        assert_eq!(folders.unwrap(), [inside]);
-        assert_eq!(one.unwrap(), [new]);
     }
 }
