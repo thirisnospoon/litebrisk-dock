@@ -1,0 +1,24 @@
+[package]
+name = "setup"
+description = "The installer and uninstaller: one executable that carries the release"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "litebrisk-dock-setup"
+path = "src/main.rs"
+
+[dependencies]
+platform.workspace = true
+product.workspace = true
+thiserror.workspace = true
+
+[build-dependencies]
+embed-resource.workspace = true
+
+[lints]
+workspace = true

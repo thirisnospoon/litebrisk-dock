@@ -1,0 +1,52 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-only"
+repository = "https://github.com/thirisnospoon/litebrisk-dock"
+publish = false
+
+[workspace.dependencies]
+domain = { path = "crates/domain" }
+platform = { path = "crates/platform" }
+product = { path = "crates/product" }
+setup = { path = "crates/setup" }
+store = { path = "crates/store" }
+
+# settings.json and the taskbar journal.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+windows = "0.101"
+# Part of `windows`; its macro for implementing COM interfaces names it.
+windows-core = "0.101"
+# Runs the resource compiler at build time; nothing of it is in the executables.
+embed-resource = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+large_stack_arrays = "warn"
+needless_pass_by_value = "warn"
+redundant_clone = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

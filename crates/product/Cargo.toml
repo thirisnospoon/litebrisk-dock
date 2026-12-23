@@ -1,0 +1,12 @@
+[package]
+name = "product"
+description = "The product's names, shared by the app and its installer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

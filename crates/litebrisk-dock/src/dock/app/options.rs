@@ -1,0 +1,241 @@
+//! The dock's settings, shown in place of the hidden icons. A slider changes the dock while it
+//! is dragged; the icons are scaled meanwhile and the edge kept along the bottom of the screen
+//! stays put. Letting go draws the icons at the new size, takes the edge at the new height and
+//! saves the settings.
+
+use std::time::{Duration, Instant};
+
+use platform::PointPx;
+use platform::window::WindowRef;
+use store::Look;
+
+use super::Dock;
+use super::area::View;
+use crate::dock::options::{Control, SliderDrag, Steps};
+use crate::dock::worker::{Job, Worker};
+
+/// How long the end of the session waits for Task Scheduler's answer.
+const AUTOSTART_WAIT: Duration = Duration::from_secs(1);
+
+/// What is known of the start at sign-in (ADR 0004). Task Scheduler holds the truth and is
+/// asked on the shell thread.
+#[derive(Debug, Default)]
+pub(super) struct Autostart {
+    /// `None` until the first answer, or when it could not be read.
+    on: Option<bool>,
+    /// The last change was refused.
+    refused: bool,
+    /// Questions not answered yet.
+    asked: usize,
+}
+
+impl Dock {
+    /// How the dock looks on its monitor now.
+    pub(super) fn look(&self) -> Look {
+        self.settings.look(&self.monitor)
+    }
+
+    /// Shows the hidden icons or the settings; the window is laid out again for the new size.
+    pub(super) fn set_view(&mut self, window: WindowRef, view: View) {
+        if self.notifications.view != view {
+            self.notifications.view = view;
+            self.notifications.hover = None;
+            if view == View::Settings {
+                self.autostart.refused = false;
+                self.ask_autostart(None);
+            }
+            self.relayout(window);
+        }
+    }
+
+    /// A setting's value in use, the one being dragged included.
+    pub(super) fn option_value(&self, control: Control) -> u32 {
+        let look = self.look();
+        match control {
+            Control::IconSize => look.icon_size,
+            Control::MagnifiedSize => look.magnified_size,
+            Control::BottomMargin => look.bottom_margin,
+            Control::Magnification => u32::from(look.magnification),
+            Control::Autostart => u32::from(self.autostart.on == Some(true)),
+            Control::Back => 0,
+        }
+    }
+
+    /// Where a slider's knob is, from 0 to 1: under the pointer while it is dragged.
+    pub(super) fn option_fraction(&self, control: Control) -> f32 {
+        match (self.notifications.slider, control.steps()) {
+            (Some(drag), _) if drag.control == control => drag.fraction,
+            (_, Some(steps)) => steps.fraction(self.option_value(control)),
+            (_, None) => 0.0,
+        }
+    }
+
+    /// Whether a setting applies now: the magnified size only while magnification is on, the
+    /// start at sign-in once it is known.
+    pub(super) fn option_enabled(&self, control: Control) -> bool {
+        match control {
+            Control::MagnifiedSize => self.look().magnification,
+            Control::Autostart => self.autostart.on.is_some(),
+            _ => true,
+        }
+    }
+
+    pub(super) fn start_slider(
+        &mut self,
+        window: WindowRef,
+        control: Control,
+        steps: &Steps,
+        point: PointPx,
+    ) {
+        window.capture();
+        self.notifications.slider = Some(SliderDrag {
+            control,
+            from: self.option_value(control),
+            value: self.option_value(control),
+            fraction: steps.fraction(self.option_value(control)),
+        });
+        self.move_slider(window, point);
+    }
+
+    /// Moves the knob under the pointer and the dock with it.
+    pub(super) fn move_slider(&mut self, window: WindowRef, point: PointPx) {
+        let Some(mut drag) = self.notifications.slider else {
+            return;
+        };
+        let Some(steps) = drag.control.steps() else {
+            return;
+        };
+        drag.fraction = Steps::fraction_at(self.along_options(point));
+        let value = steps.value_at(drag.fraction);
+        let changed = value != drag.value;
+        drag.value = value;
+        self.notifications.slider = Some(drag);
+        if changed {
+            self.set_option(drag.control, value);
+            self.relayout(window);
+        } else {
+            self.show_panel();
+        }
+    }
+
+    /// Keeps the dragged value.
+    pub(super) fn finish_slider(&mut self, window: WindowRef) {
+        let Some(drag) = self.notifications.slider.take() else {
+            return;
+        };
+        window.release_capture();
+        if drag.value == drag.from {
+            self.show_panel();
+        } else {
+            self.commit_options(window);
+        }
+    }
+
+    /// Puts the setting back as it was before the drag.
+    pub(super) fn cancel_slider(&mut self, window: WindowRef) {
+        let Some(drag) = self.notifications.slider.take() else {
+            return;
+        };
+        window.release_capture();
+        self.set_option(drag.control, drag.from);
+        self.relayout(window);
+    }
+
+    pub(super) fn toggle_magnification(&mut self, window: WindowRef) {
+        let on = self.look().magnification;
+        self.set_option(Control::Magnification, u32::from(!on));
+        self.commit_options(window);
+    }
+
+    pub(super) fn toggle_autostart(&mut self) {
+        if let Some(on) = self.autostart.on {
+            self.ask_autostart(Some(!on));
+        }
+    }
+
+    pub(super) fn autostart_refused(&self) -> bool {
+        self.autostart.refused
+    }
+
+    /// Asks whether the dock starts at sign-in, after changing it when `turn` says so.
+    pub(super) fn ask_autostart(&mut self, turn: Option<bool>) {
+        if let Some(worker) = &self.worker {
+            worker.submit(Job::Autostart { turn });
+            self.autostart.asked += 1;
+        }
+    }
+
+    pub(super) fn autostart_answered(
+        &mut self,
+        turn: Option<bool>,
+        result: platform::Result<bool>,
+    ) {
+        self.autostart.asked = self.autostart.asked.saturating_sub(1);
+        match result {
+            Ok(on) => {
+                self.autostart.on = Some(on);
+                if let Some(wanted) = turn {
+                    self.autostart.refused = on != wanted;
+                }
+            }
+            Err(error) => {
+                self.log.warn(format_args!("start at sign-in: {error}"));
+                match turn {
+                    Some(_) => self.autostart.refused = true,
+                    None => self.autostart.on = None,
+                }
+            }
+        }
+        if self.notifications.view == View::Settings {
+            self.show_panel();
+        }
+    }
+
+    /// Whether a dock with this data folder starts in the user's next session. Waits a moment
+    /// for the answer asked for when the end of the session was announced.
+    pub(super) fn starts_next_session(&mut self, window: WindowRef) -> bool {
+        if self.overridden {
+            return false;
+        }
+        let deadline = Instant::now() + AUTOSTART_WAIT;
+        while self.autostart.asked > 0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let done = self
+                .worker
+                .as_ref()
+                .and_then(|w| Worker::next_within(w, left));
+            let Some(done) = done else {
+                return false;
+            };
+            self.handle(window, done);
+        }
+        self.autostart.on == Some(true)
+    }
+
+    fn set_option(&mut self, control: Control, value: u32) {
+        let monitor = self.monitor.clone();
+        match control {
+            Control::IconSize => self.settings.set_icon_size(&monitor, value),
+            Control::Magnification => self.settings.set_magnification(&monitor, value != 0),
+            Control::MagnifiedSize => self.settings.set_magnified_size(value),
+            Control::BottomMargin => self.settings.set_bottom_margin(value),
+            Control::Back | Control::Autostart => {}
+        }
+    }
+
+    /// Saves the settings and lays the dock out for them: icons at their size and the edge at
+    /// the dock's height.
+    fn commit_options(&mut self, window: WindowRef) {
+        self.save_settings();
+        self.relayout(window);
+        self.reload_icons();
+        if self.reserved != self.geometry.reserve {
+            self.reserve_edge();
+        }
+    }
+
+    /// A client point's distance from the settings view's left edge, in DIPs.
+    fn along_options(&self, point: PointPx) -> f32 {
+        (point.x as f32 - self.overflow_rect().left) / self.geometry.scale
+    }
+}

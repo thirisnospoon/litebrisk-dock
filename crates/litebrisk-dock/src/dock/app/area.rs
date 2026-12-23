@@ -1,0 +1,1450 @@
+//! The notification area (ADR 0006): tray icons shown next to the clock, the rest hidden
+//! under the arrow, dragging icons between the two, the quick settings button and the clock.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use domain::spring::Spring;
+use platform::apps;
+use platform::compose::RectF;
+use platform::input::{self, KeyWatch, KeyboardLayout};
+use platform::shell::Pixels;
+use platform::text::{Font, Fonts, Text};
+use platform::tray::{self, IconImage, IconKey, Press, TrayHost, TrayIcon};
+use platform::window::{Button, Event, WindowRef};
+use platform::{PointPx, RectPx};
+
+use super::Dock;
+use super::status::Status;
+use crate::dock::flyout::PanelWatch;
+use crate::dock::menu::{Command, Row};
+use crate::dock::options::{self, Control, SliderDrag};
+use crate::dock::panel::{self, Entry, Grid, Part, Slot, Widths};
+use crate::dock::scene::{
+    Area, BatteryLook, OptionLook, OptionState, OverflowLook, PanelLook, line_width,
+};
+use crate::dock::worker::Job;
+use crate::dock::{status, style};
+
+pub(super) const CLOCK_TIMER: usize = 1;
+pub(super) const TRAY_TIMER: usize = 2;
+pub(super) const PANEL_TIMER: usize = 3;
+pub(super) const LANGUAGE_TIMER: usize = 4;
+pub(super) const GATHER_TIMER: usize = 5;
+pub(super) const SHELL_TIMER: usize = 6;
+/// After a key, or after the dock asked for another layout, it reads the layout this much
+/// later: the window in front needs a moment to switch, and typing causes few reads.
+const LANGUAGE_CHECK: Duration = Duration::from_millis(100);
+const LANGUAGE_SETTINGS: &str = "ms-settings:regionlanguage";
+/// Tray icons come in bursts (every program answers `TaskbarCreated` at once); they are shown
+/// together once none has come for `TRAY_QUIET`, and at most `TRAY_WAIT` after the first.
+const TRAY_QUIET: Duration = Duration::from_millis(150);
+const TRAY_WAIT: Duration = Duration::from_millis(600);
+/// Past the minute when the clock is redrawn, so a timer that fires a little early still
+/// finds the new minute.
+const CLOCK_MARGIN: Duration = Duration::from_millis(50);
+/// Windows' own panels, opened from the notification area.
+const QUICK_SETTINGS: &str = "ms-actioncenter:controlcenter/&showFooter=true";
+const NOTIFICATIONS: &str = "ms-actioncenter:";
+/// The window class of the quick settings panel.
+const QUICK_SETTINGS_WINDOW: &str = "ControlCenterWindow";
+/// How often and how many times the dock looks for the quick settings panel after opening
+/// it; it shows within a few hundred milliseconds.
+const PANEL_FOCUS_EVERY: Duration = Duration::from_millis(50);
+const PANEL_FOCUS_TRIES: u32 = 40;
+const VK_ESCAPE: u16 = 0x1B;
+
+/// What shows above the arrow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum View {
+    /// The hidden icons, with the button that leads to the settings.
+    Icons,
+    /// The dock's settings.
+    Settings,
+}
+
+/// The notification area's state.
+pub(super) struct Notifications {
+    /// `None` when the tray window could not be made; the clock and the button still show.
+    pub(super) host: Option<TrayHost>,
+    icons: Vec<TrayIcon>,
+    /// Each icon's lasting name, by the index in `icons`.
+    names: Vec<Option<String>>,
+    /// Indexes in `icons`: kept shown, in the user's order, and the rest.
+    shown: Vec<usize>,
+    hidden: Vec<usize>,
+    /// Each tray icon's pixels once drawn, with the copy they are drawn from.
+    pub(super) pixels: HashMap<IconKey, (Arc<IconImage>, Option<Pixels>)>,
+    fonts: Option<Fonts>,
+    /// The texts at the current scale.
+    texts: Option<Texts>,
+    clock: (String, String),
+    /// The battery, the sound and the network as last read.
+    pub(super) status: Status,
+    /// The widths of the texts, in DIPs.
+    widths: Widths,
+    /// The keyboard layout of the window in front, as last read.
+    language: KeyboardLayout,
+    /// The layouts installed at the last look, and the watch for keys that change
+    /// between them; none is needed for one layout.
+    layouts: Vec<KeyboardLayout>,
+    keys: Option<KeyWatch>,
+    /// `LANGUAGE_TIMER` is running.
+    checking_language: bool,
+    slots: Vec<Slot>,
+    grid: Grid,
+    pub(super) view: View,
+    /// A setting's slider being dragged.
+    pub(super) slider: Option<SliderDrag>,
+    pub(super) hover: Option<Hit>,
+    pressed: Option<(Hit, Button)>,
+    /// The icon last clicked with the left button and when, to tell a double click.
+    last_click: Option<(IconKey, Instant)>,
+    /// Icons taken but not shown yet, and when the first of them came.
+    pending: Option<(Vec<TrayIcon>, Instant)>,
+    /// Whether the hidden icons are open, and how far they are, from 0 to 1.
+    open: bool,
+    pub(super) opening: Spring,
+    /// Whether a click makes the dock the active window.
+    activatable: bool,
+    /// The Windows panel last opened from a button, while it may be open.
+    panel: PanelWatch,
+    /// The button pressed while its panel was open, so the release only closes it.
+    dismissing: Option<Part>,
+    /// How many more times to look for the quick settings panel to give it the focus.
+    focus_tries: u32,
+    drag: Option<Drag>,
+}
+
+struct Texts {
+    arrow_up: Text,
+    arrow_down: Text,
+    /// The signs on the quick settings button.
+    status: Vec<Text>,
+    battery: Option<BatteryLook>,
+    time: Text,
+    date: Text,
+    /// The keyboard layout's name; none when Windows does not name its language.
+    language: Option<Text>,
+    language_width: f32,
+    hint: Text,
+    gear: Text,
+    footer: Text,
+    back: Text,
+    /// Each setting's label, in the order of `Control::ALL`, the header's included.
+    labels: Vec<(Control, Text)>,
+}
+
+/// What is under a point of the notification area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Hit {
+    /// A slot of the area next to the clock.
+    Slot(usize),
+    /// A hidden icon, by its entry.
+    Cell(usize),
+    /// The hidden icons' background between cells, or the settings' between rows.
+    Overflow,
+    /// The button under the hidden icons that opens the settings.
+    Footer,
+    /// A row of the settings.
+    Option(Control),
+}
+
+/// An icon held with the left button. It is a click until the pointer moves past the
+/// threshold, then a drag.
+#[derive(Debug, Clone, Copy)]
+struct Drag {
+    icon: IconKey,
+    start: PointPx,
+    active: bool,
+    target: Option<Target>,
+}
+
+/// Where a dragged icon would go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    /// Among the shown icons, at this index.
+    Shown(usize),
+    Hidden,
+}
+
+impl Notifications {
+    pub(super) fn new(fonts: Option<Fonts>) -> Self {
+        Self {
+            host: None,
+            icons: Vec::new(),
+            names: Vec::new(),
+            shown: Vec::new(),
+            hidden: Vec::new(),
+            pixels: HashMap::new(),
+            fonts,
+            texts: None,
+            clock: platform::clock::now(),
+            status: Status::default(),
+            widths: Widths::default(),
+            language: input::current(),
+            layouts: Vec::new(),
+            keys: None,
+            checking_language: false,
+            slots: Vec::new(),
+            grid: Grid::new(0),
+            view: View::Icons,
+            slider: None,
+            hover: None,
+            pressed: None,
+            last_click: None,
+            pending: None,
+            open: false,
+            opening: Spring::new(0.0, style::OVERFLOW_SETTLE),
+            activatable: false,
+            panel: PanelWatch::default(),
+            dismissing: None,
+            focus_tries: 0,
+            drag: None,
+        }
+    }
+
+    /// The icon of `key`, by its index in `icons`.
+    fn index_of(&self, key: IconKey) -> Option<usize> {
+        self.icons.iter().position(|icon| icon.key == key)
+    }
+
+    /// The icon being dragged, once it has moved.
+    fn dragged(&self) -> Option<usize> {
+        self.drag
+            .filter(|drag| drag.active)
+            .and_then(|drag| self.index_of(drag.icon))
+    }
+
+    /// The entries next to the clock: the shown icons, without one being dragged, and the
+    /// gap where it would land.
+    fn shown_entries(&self) -> Vec<Entry> {
+        let dragged = self.dragged();
+        let mut entries: Vec<Entry> = self
+            .shown
+            .iter()
+            .filter(|&&i| Some(i) != dragged)
+            .map(|&i| Entry::Icon(i))
+            .collect();
+        if let Some(Target::Shown(at)) = self.drag.and_then(|drag| drag.target) {
+            entries.insert(at.min(entries.len()), Entry::Gap);
+        }
+        entries
+    }
+
+    /// The hidden entries, likewise.
+    fn hidden_entries(&self) -> Vec<Entry> {
+        let dragged = self.dragged();
+        let mut entries: Vec<Entry> = self
+            .hidden
+            .iter()
+            .filter(|&&i| Some(i) != dragged)
+            .map(|&i| Entry::Icon(i))
+            .collect();
+        if self.drag.and_then(|drag| drag.target) == Some(Target::Hidden) {
+            entries.push(Entry::Gap);
+        }
+        entries
+    }
+
+    fn pixels_of(&self, entry: Entry) -> Option<&Pixels> {
+        match entry {
+            Entry::Icon(index) => {
+                let key = self.icons.get(index)?.key;
+                self.pixels.get(&key)?.1.as_ref()
+            }
+            Entry::Gap => None,
+        }
+    }
+
+    /// The icon at a slot or a cell.
+    fn icon_at(&self, hit: Hit) -> Option<usize> {
+        let entry = match hit {
+            Hit::Slot(slot) => match self.slots.get(slot)?.part {
+                Part::Tray(entry) => *self.shown_entries().get(entry)?,
+                _ => return None,
+            },
+            Hit::Cell(cell) => *self.hidden_entries().get(cell)?,
+            Hit::Overflow | Hit::Footer | Hit::Option(_) => return None,
+        };
+        match entry {
+            Entry::Icon(index) => Some(index),
+            Entry::Gap => None,
+        }
+    }
+
+    /// Lays out the texts for `scale` and arranges the slots and the grid. Returns the
+    /// area's width and the room the hidden icons need above it, in DIPs.
+    pub(super) fn lay_out(&mut self, scale: f32) -> (f32, f32) {
+        let texts = self.fonts.as_ref().and_then(|fonts| {
+            let text = Font {
+                family: style::TEXT_FONT,
+                size: style::TEXT_SIZE * scale,
+                weight: 400,
+            };
+            // The time and the layout's name stand side by side and read as one line.
+            let strong = Font {
+                size: style::STRONG_SIZE * scale,
+                weight: style::STRONG_WEIGHT,
+                ..text
+            };
+            let icon = |size: f32| Font {
+                family: style::ICON_FONT,
+                size: size * scale,
+                weight: 400,
+            };
+            let name = |name: String| fonts.layout(&name, strong).ok();
+            let (time, date) = &self.clock;
+            Some(Texts {
+                arrow_up: fonts
+                    .layout(style::ARROW_UP_GLYPH, icon(style::ARROW_SIZE))
+                    .ok()?,
+                arrow_down: fonts
+                    .layout(style::ARROW_DOWN_GLYPH, icon(style::ARROW_SIZE))
+                    .ok()?,
+                status: self
+                    .status
+                    .signs()
+                    .into_iter()
+                    .map(|sign| fonts.layout(sign, icon(style::ICON_SIZE)).ok())
+                    .collect::<Option<_>>()?,
+                battery: match self.status.battery() {
+                    Some(battery) => {
+                        let supply = status::supply(&battery);
+                        Some(BatteryLook {
+                            charge: f32::from(battery.percent.min(100)) / 100.0,
+                            fill: style::battery_fill(supply),
+                            sign: match style::battery_glyph(supply) {
+                                Some((family, size, glyph)) => {
+                                    let font = Font {
+                                        family,
+                                        ..icon(size)
+                                    };
+                                    Some(fonts.layout(glyph, font).ok()?)
+                                }
+                                None => None,
+                            },
+                            percent: fonts
+                                .layout(
+                                    &battery.percent.to_string(),
+                                    Font {
+                                        size: style::BATTERY_TEXT * scale,
+                                        ..strong
+                                    },
+                                )
+                                .ok()?,
+                        })
+                    }
+                    None => None,
+                },
+                time: fonts.layout(time, strong).ok()?,
+                date: fonts
+                    .layout(
+                        date,
+                        Font {
+                            size: style::DAY_SIZE * scale,
+                            ..text
+                        },
+                    )
+                    .ok()?,
+                language: self.language.short_name().and_then(name),
+                // The widest of them all, so the clock stays put when the layout changes.
+                language_width: self
+                    .layouts
+                    .iter()
+                    .chain([&self.language])
+                    .filter_map(|layout| Some(name(layout.short_name()?)?.width))
+                    .fold(0.0, f32::max),
+                hint: fonts.layout(style::OVERFLOW_HINT, text).ok()?,
+                gear: fonts
+                    .layout(style::GEAR_GLYPH, icon(style::ICON_SIZE))
+                    .ok()?,
+                footer: fonts.layout(Control::Back.label(), text).ok()?,
+                back: fonts
+                    .layout(style::BACK_GLYPH, icon(style::ARROW_SIZE))
+                    .ok()?,
+                labels: Control::ALL
+                    .into_iter()
+                    .map(|control| Some((control, fonts.layout(control.label(), text).ok()?)))
+                    .collect::<Option<_>>()?,
+            })
+        });
+        self.widths = texts.as_ref().map_or_else(Widths::default, |t| Widths {
+            language: t
+                .language
+                .as_ref()
+                .map_or(0.0, |_| t.language_width / scale),
+            status: line_width(&t.status, scale) / scale,
+            battery: t
+                .battery
+                .as_ref()
+                .map_or(0.0, |_| style::BATTERY.0 + style::BATTERY_CAP.0),
+            clock: t.time.width.max(t.date.width) / scale,
+        });
+        self.texts = texts;
+        let (slots, width) = panel::arrange(self.shown_entries().len(), self.widths);
+        let grid = Grid::new(self.hidden_entries().len());
+        if slots != self.slots || grid != self.grid {
+            self.hover = None;
+            self.pressed = None;
+        }
+        self.slots = slots;
+        self.grid = grid;
+        if self.texts.is_some() {
+            // Always room for the taller view, so the window does not change size, and the
+            // dock in it does not jump, when a view or a short menu opens.
+            let room = self.popup().1.max(options::height());
+            (width, room + style::OVERFLOW_GAP)
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
+    /// The size of what shows above the arrow, in DIPs.
+    fn popup(&self) -> (f32, f32) {
+        match self.view {
+            View::Icons => (self.grid.width, self.grid.height),
+            View::Settings => (options::WIDTH, options::height()),
+        }
+    }
+
+    /// `text` laid out at `scale` in the dock's text font.
+    pub(super) fn text(&self, text: &str, scale: f32) -> Option<Text> {
+        self.lay_out_text(text, style::TEXT_FONT, style::TEXT_SIZE * scale)
+    }
+
+    /// A glyph of the icon font, laid out at `scale`.
+    /// `text` in the interface's font, shortened to `width` pixels.
+    pub(super) fn label(&self, text: &str, width: f32, scale: f32) -> Option<Text> {
+        let font = Font {
+            family: style::TEXT_FONT,
+            size: style::TEXT_SIZE * scale,
+            weight: 400,
+        };
+        self.fonts.as_ref()?.layout_within(text, font, width).ok()
+    }
+
+    pub(super) fn glyph(&self, glyph: &str, scale: f32) -> Option<Text> {
+        self.lay_out_text(glyph, style::ICON_FONT, style::ARROW_SIZE * scale)
+    }
+
+    fn lay_out_text(&self, text: &str, family: &'static str, size: f32) -> Option<Text> {
+        let font = Font {
+            family,
+            size,
+            weight: 400,
+        };
+        self.fonts.as_ref()?.layout(text, font).ok()
+    }
+
+    /// Sorts the icons into shown and hidden by the setting.
+    fn split(&mut self, shown: &[String]) {
+        (self.shown, self.hidden) = panel::split(&self.names, shown);
+    }
+}
+
+impl Dock {
+    /// The strip at the bottom of the monitor that the dock keeps for itself.
+    pub(super) fn edge(&self) -> RectPx {
+        RectPx {
+            top: self.geometry.monitor.bottom - self.geometry.reserve,
+            ..self.geometry.monitor
+        }
+    }
+
+    /// Starts the notification area and asks programs for their icons.
+    pub(super) fn start_tray(&mut self, window: WindowRef) {
+        match TrayHost::start(window.waker()) {
+            Ok(host) => {
+                host.set_bounds(self.edge());
+                self.notifications.host = Some(host);
+            }
+            Err(error) => self.log.warn(format_args!("notification area: {error}")),
+        }
+    }
+
+    pub(super) fn claim_tray(&self) {
+        if let Some(host) = &self.notifications.host {
+            host.claim();
+        }
+    }
+
+    /// Takes the tray icons if they changed, to show them with the rest of their burst.
+    pub(super) fn poll_tray(&mut self, window: WindowRef) {
+        let Some(icons) = self
+            .notifications
+            .host
+            .as_ref()
+            .and_then(TrayHost::take_icons)
+        else {
+            return;
+        };
+        let since = self
+            .notifications
+            .pending
+            .take()
+            .map_or_else(Instant::now, |(_, since)| since);
+        self.notifications.pending = Some((icons, since));
+        let wait = TRAY_WAIT.saturating_sub(since.elapsed()).min(TRAY_QUIET);
+        window.set_timer(TRAY_TIMER, wait);
+    }
+
+    pub(super) fn show_tray_icons(&mut self, window: WindowRef) {
+        window.kill_timer(TRAY_TIMER);
+        let Some((icons, _)) = self.notifications.pending.take() else {
+            return;
+        };
+        let area = &mut self.notifications;
+        // A new copy of an icon replaces the pixels drawn from the old one.
+        area.pixels.retain(|key, (image, _)| {
+            icons.iter().any(|icon| {
+                icon.key == *key && icon.image.as_ref().is_some_and(|i| Arc::ptr_eq(i, image))
+            })
+        });
+        area.names = icons.iter().map(TrayIcon::lasting_name).collect();
+        area.icons = icons;
+        area.split(&self.settings.tray_shown);
+        if let Some(drag) = area.drag
+            && area.index_of(drag.icon).is_none()
+        {
+            self.cancel_drag(window);
+        }
+        self.request_tray_icons();
+        self.relayout(window);
+    }
+
+    /// Asks for the pixels of tray icons that have none yet.
+    pub(super) fn request_tray_icons(&mut self) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        let size = (style::TRAY_ICON * self.geometry.scale).round() as u32;
+        for icon in &self.notifications.icons {
+            let Some(image) = &icon.image else {
+                continue;
+            };
+            if self.notifications.pixels.contains_key(&icon.key) {
+                continue;
+            }
+            self.notifications
+                .pixels
+                .insert(icon.key, (Arc::clone(image), None));
+            worker.submit(Job::TrayIcon {
+                generation: self.tray_generation,
+                key: icon.key,
+                image: Arc::clone(image),
+                size,
+            });
+        }
+    }
+
+    /// Reads the clock, redraws it when the text changed, and sets the timer for the next
+    /// minute.
+    pub(super) fn update_clock(&mut self, window: WindowRef) {
+        let now = platform::clock::now();
+        if now != self.notifications.clock {
+            self.notifications.clock = now;
+            // The text can change width; the layout follows.
+            self.relayout(window);
+        }
+        window.set_timer(
+            CLOCK_TIMER,
+            platform::clock::until_next_minute() + CLOCK_MARGIN,
+        );
+    }
+
+    /// Draws the notification area into the scene as it is now.
+    pub(super) fn show_panel(&mut self) {
+        // Read before the scene is borrowed for drawing.
+        let settings: Vec<(u32, bool, f32)> = Control::ALL
+            .into_iter()
+            .map(|control| {
+                (
+                    self.option_value(control),
+                    self.option_enabled(control),
+                    self.option_fraction(control),
+                )
+            })
+            .collect();
+        let refused = self.autostart_refused();
+        let area = &self.notifications;
+        let (Some(scene), Some(texts)) = (&mut self.scene, &area.texts) else {
+            return;
+        };
+        let shown: Vec<Option<&Pixels>> = area
+            .shown_entries()
+            .into_iter()
+            .map(|entry| area.pixels_of(entry))
+            .collect();
+        let hidden: Vec<Option<&Pixels>> = area
+            .hidden_entries()
+            .into_iter()
+            .map(|entry| area.pixels_of(entry))
+            .collect();
+        let panel = PanelLook {
+            slots: &area.slots,
+            tray: &shown,
+            arrow: if area.open {
+                &texts.arrow_down
+            } else {
+                &texts.arrow_up
+            },
+            status: &texts.status,
+            battery: texts.battery.as_ref(),
+            language: texts.language.as_ref(),
+            time: &texts.time,
+            date: &texts.date,
+        };
+        let scale = self.geometry.scale;
+        let values: Vec<Option<Text>> = Control::ALL
+            .into_iter()
+            .zip(&settings)
+            .map(|(control, &(value, _, _))| {
+                control
+                    .steps()
+                    .and_then(|_| area.text(&control.format(value), scale))
+            })
+            .collect();
+        let refused = refused
+            .then(|| area.text(options::AUTOSTART_REFUSED, scale))
+            .flatten();
+        let rows: Vec<OptionLook<'_>> = texts
+            .labels
+            .iter()
+            .zip(values.iter().zip(&settings))
+            .filter_map(|((control, label), (text, &(value, enabled, fraction)))| {
+                let control = *control;
+                let label = match &refused {
+                    Some(refused) if control == Control::Autostart => refused,
+                    _ => label,
+                };
+                let state = match (control.steps(), text) {
+                    (Some(_), Some(text)) => OptionState::Slider(fraction, text),
+                    (None, _) if control != Control::Back => OptionState::Toggle(value != 0),
+                    _ => return None,
+                };
+                Some(OptionLook {
+                    control,
+                    label,
+                    state,
+                    enabled,
+                })
+            })
+            .collect();
+        let overflow = match area.view {
+            View::Icons => OverflowLook::Icons {
+                grid: area.grid,
+                tray: &hidden,
+                hint: &texts.hint,
+                gear: &texts.gear,
+                footer: &texts.footer,
+            },
+            View::Settings => OverflowLook::Settings {
+                back: &texts.back,
+                title: &texts.labels[0].1,
+                rows: &rows,
+            },
+        };
+        let shown = scene
+            .set_panel(&self.geometry, &panel)
+            .and_then(|()| scene.set_overflow(&self.geometry, &overflow));
+        if let Err(error) = shown {
+            self.log.warn(format_args!("{error}"));
+        }
+        self.show_highlight();
+        self.dirty = true;
+    }
+
+    /// The hidden icons' rectangle in client pixels, above the arrow and inside the area's
+    /// right end.
+    pub(super) fn overflow_rect(&self) -> RectF {
+        let geometry = &self.geometry;
+        let scale = geometry.scale;
+        let (width, height) = self.notifications.popup();
+        let (width, height) = ((width * scale).round(), (height * scale).round());
+        let arrow = self
+            .notifications
+            .slots
+            .first()
+            .map_or(0.0, |slot| slot.center() * scale);
+        let left = (geometry.panel_left + arrow - width / 2.0)
+            .min(geometry.panel_right - width)
+            .max(0.0)
+            .round();
+        let bottom = geometry.panel_top - (style::OVERFLOW_GAP * scale).round();
+        RectF {
+            left,
+            top: bottom - height,
+            right: left + width,
+            bottom,
+        }
+    }
+
+    /// Whether the hidden icons are open. While they close they let the pointer through.
+    pub(super) fn notifications_open(&self) -> bool {
+        self.notifications.open
+    }
+
+    /// Moves the hidden icons for this frame.
+    pub(super) fn place_overflow(&self) -> platform::Result<()> {
+        let Some(scene) = &self.scene else {
+            return Ok(());
+        };
+        let rect = self.overflow_rect();
+        scene.place_overflow(
+            rect.left,
+            rect.top,
+            self.notifications.opening.value(),
+            self.geometry.scale,
+        )
+    }
+
+    pub(super) fn close_overflow(&mut self, window: WindowRef) {
+        self.set_overflow_open(window, false);
+    }
+
+    fn set_overflow_open(&mut self, window: WindowRef, open: bool) {
+        if open == self.notifications.open {
+            return;
+        }
+        // The hidden icons come first each time; the settings are a step from them.
+        let reset = open && self.notifications.view != View::Icons;
+        if reset {
+            self.notifications.view = View::Icons;
+        }
+        self.notifications.open = open;
+        self.notifications
+            .opening
+            .set_target(if open { 1.0 } else { 0.0 });
+        // Active, the window hears when the user turns elsewhere, and gets Esc. The click on
+        // the arrow has already made it active (see `set_activatable`); a drag that opens
+        // them asks for it.
+        self.set_activatable(window, open || self.notifications.hover.is_some());
+        if open && !window.activate() {
+            self.log
+                .warn(format_args!("the hidden icons could not take the focus"));
+        }
+        if reset {
+            self.relayout(window);
+        } else {
+            self.apply_hit_region(window);
+            self.show_panel();
+        }
+    }
+
+    /// What of the notification area is under a client point.
+    fn hit(&self, point: PointPx) -> Option<Hit> {
+        let (x, y) = (point.x as f32, point.y as f32);
+        let geometry = &self.geometry;
+        if self.notifications.open {
+            let rect = self.overflow_rect();
+            if x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom {
+                let scale = geometry.scale;
+                let (x, y) = ((x - rect.left) / scale, (y - rect.top) / scale);
+                let grid = &self.notifications.grid;
+                return Some(match self.notifications.view {
+                    View::Icons if grid.on_footer(x, y) => Hit::Footer,
+                    View::Icons => grid.cell_at(x, y).map_or(Hit::Overflow, Hit::Cell),
+                    View::Settings => options::control_at(x, y).map_or(Hit::Overflow, Hit::Option),
+                });
+            }
+        }
+        let inside = x >= geometry.panel_left
+            && x < geometry.panel_right
+            && y >= geometry.panel_top
+            && y <= geometry.background_bottom;
+        if !inside {
+            return None;
+        }
+        let along = (x - geometry.panel_left) / geometry.scale;
+        panel::slot_at(&self.notifications.slots, along).map(Hit::Slot)
+    }
+
+    /// The highlight's rectangle for a hit, in the coordinates of its area.
+    fn highlight_rect(&self, hit: Hit) -> Option<(Area, RectF)> {
+        let geometry = &self.geometry;
+        let scale = geometry.scale;
+        let inset = (3.0 * scale).round();
+        match hit {
+            Hit::Slot(index) => {
+                let slot = self.notifications.slots.get(index)?;
+                let left = (geometry.panel_left + slot.left * scale).round() + inset;
+                Some((
+                    Area::Panel,
+                    RectF {
+                        left,
+                        top: geometry.panel_top + 2.0 * inset,
+                        right: left + (slot.width * scale).round() - 2.0 * inset,
+                        bottom: geometry.background_bottom - 2.0 * inset,
+                    },
+                ))
+            }
+            Hit::Cell(index) => {
+                let (x, y) = self.notifications.grid.center(index);
+                let half = style::OVERFLOW_CELL * scale / 2.0 - inset;
+                Some((
+                    Area::Overflow,
+                    RectF {
+                        left: x * scale - half,
+                        top: y * scale - half,
+                        right: x * scale + half,
+                        bottom: y * scale + half,
+                    },
+                ))
+            }
+            Hit::Footer => {
+                let (top, bottom) = self.notifications.grid.footer();
+                let width = self.notifications.grid.width;
+                Some((Area::Overflow, self.row_highlight(width, top, bottom)))
+            }
+            // Sliders show where they are by their knob; only what is clicked is lit.
+            Hit::Option(
+                control @ (Control::Back | Control::Magnification | Control::Autostart),
+            ) => {
+                let (top, bottom) = control.span();
+                Some((
+                    Area::Overflow,
+                    self.row_highlight(options::WIDTH, top, bottom),
+                ))
+            }
+            Hit::Option(_) | Hit::Overflow => None,
+        }
+    }
+
+    /// The highlight across a row from `top` to `bottom` of a view `width` DIPs wide, in its
+    /// pixels.
+    pub(super) fn row_highlight(&self, width: f32, top: f32, bottom: f32) -> RectF {
+        let scale = self.geometry.scale;
+        let side = style::OVERFLOW_PADDING * scale;
+        let inset = (2.0 * scale).round();
+        RectF {
+            left: side.round(),
+            top: (top * scale).round() + inset,
+            right: (width * scale - side).round(),
+            bottom: (bottom * scale).round() - inset,
+        }
+    }
+
+    fn show_highlight(&mut self) {
+        let Some(scene) = &self.scene else {
+            return;
+        };
+        let area = &self.notifications;
+        let pressed = area.pressed.map(|(hit, _)| hit);
+        let lit = if area.drag.is_some_and(|drag| drag.active) {
+            None
+        } else {
+            pressed.or(area.hover)
+        };
+        let lit = lit.and_then(|hit| self.highlight_rect(hit));
+        let scale = self.geometry.scale;
+        let mut shown = Ok(());
+        for which in [Area::Panel, Area::Overflow] {
+            let rect = lit.filter(|(a, _)| *a == which).map(|(_, rect)| rect);
+            if shown.is_ok() {
+                shown = scene.set_highlight(which, rect, pressed.is_some(), scale);
+            }
+        }
+        if let Err(error) = shown {
+            self.log.warn(format_args!("{error}"));
+        }
+        self.dirty = true;
+    }
+
+    pub(super) fn set_hover(&mut self, window: WindowRef, hover: Option<Hit>) {
+        if hover != self.notifications.hover {
+            self.notifications.hover = hover;
+            self.show_highlight();
+        }
+        // Over the language the window in front keeps the focus: that is the window whose
+        // layout a click changes.
+        let on_language = hover.is_some_and(|hit| self.part_at(hit) == Some(Part::Language));
+        self.set_activatable(
+            window,
+            (hover.is_some() && !on_language) || self.notifications.open,
+        );
+    }
+
+    /// Whether a tray icon or a setting is being dragged.
+    pub(super) fn is_dragging(&self) -> bool {
+        let area = &self.notifications;
+        area.slider.is_some() || area.drag.is_some_and(|drag| drag.active)
+    }
+
+    /// What the program of a tray icon says about it.
+    pub(super) fn tray_tip(&self, hit: Hit) -> Option<&str> {
+        let icon = self.notifications.icon_at(hit)?;
+        Some(&self.notifications.icons.get(icon)?.tip)
+    }
+
+    /// The keyboard layout's full name.
+    pub(super) fn language_name(&self) -> Option<String> {
+        self.notifications.language.display_name()
+    }
+
+    /// Where a slot or a hidden icon is, in client pixels.
+    pub(super) fn hit_rect(&self, hit: Hit) -> Option<RectF> {
+        let geometry = &self.geometry;
+        let scale = geometry.scale;
+        match hit {
+            Hit::Slot(index) => {
+                let slot = self.notifications.slots.get(index)?;
+                let left = geometry.panel_left + slot.left * scale;
+                Some(RectF {
+                    left,
+                    top: geometry.panel_top,
+                    right: left + slot.width * scale,
+                    bottom: geometry.background_bottom,
+                })
+            }
+            Hit::Cell(index) => {
+                let popup = self.overflow_rect();
+                let (x, y) = self.notifications.grid.center(index);
+                let (x, y) = (popup.left + x * scale, popup.top + y * scale);
+                let half = style::OVERFLOW_CELL * scale / 2.0;
+                Some(RectF {
+                    left: x - half,
+                    top: y - half,
+                    right: x + half,
+                    bottom: y + half,
+                })
+            }
+            Hit::Footer | Hit::Option(_) | Hit::Overflow => None,
+        }
+    }
+
+    pub(super) fn part_at(&self, hit: Hit) -> Option<Part> {
+        match hit {
+            Hit::Slot(slot) => self.notifications.slots.get(slot).map(|slot| slot.part),
+            _ => None,
+        }
+    }
+
+    /// A click on the notification area makes the dock the active window, as a click on the
+    /// taskbar's does: the hidden icons then close when the user turns elsewhere, and a
+    /// program whose icon was clicked may bring its menu to the front. A click on the row
+    /// leaves the active window as it is.
+    pub(super) fn set_activatable(&mut self, window: WindowRef, activatable: bool) {
+        if activatable != self.notifications.activatable {
+            self.notifications.activatable = activatable;
+            window.set_activatable(activatable);
+        }
+    }
+
+    /// Handles an event that belongs to the notification area. False when it does not, and
+    /// the row handles it.
+    pub(super) fn area_event(&mut self, window: WindowRef, event: &Event) -> bool {
+        match *event {
+            Event::PointerMove(point) if self.notifications.slider.is_some() => {
+                self.move_slider(window, point);
+                true
+            }
+            Event::ButtonUp(_, _) if self.notifications.slider.is_some() => {
+                self.finish_slider(window);
+                true
+            }
+            Event::PointerMove(point) if self.notifications.drag.is_some() => {
+                self.move_drag(window, point);
+                true
+            }
+            Event::PointerMove(point) => {
+                let hit = self.hit(point);
+                self.set_hover(window, hit);
+                if hit.is_some() && self.pointer.take().is_some() {
+                    // Over the area nothing grows; the row settles as if left.
+                    self.hover.set_target(0.0);
+                    self.dirty = true;
+                }
+                hit.is_some()
+            }
+            Event::PointerLeave => {
+                if self.notifications.drag.is_none() {
+                    self.notifications.pressed = None;
+                    self.set_hover(window, None);
+                }
+                false
+            }
+            Event::ButtonDown(button, point) => match self.hit(point) {
+                Some(hit) => {
+                    self.press(window, hit, button, point);
+                    true
+                }
+                None => false,
+            },
+            Event::ButtonUp(button, point) => {
+                if self.notifications.drag.is_some_and(|drag| drag.active) {
+                    self.drop_drag(window);
+                    return true;
+                }
+                let Some((hit, pressed)) = self.notifications.pressed.take() else {
+                    return self.hit(point).is_some();
+                };
+                self.notifications.drag = None;
+                window.release_capture();
+                self.show_highlight();
+                if pressed == button {
+                    self.release(window, hit, button, point);
+                }
+                true
+            }
+            Event::Activated { clicked, previous } => {
+                let program_in_front = previous.is_some_and(apps::is_user_window);
+                self.notifications
+                    .panel
+                    .activated(clicked, !program_in_front);
+                true
+            }
+            Event::Deactivated => {
+                self.notifications.panel.deactivated(Instant::now());
+                self.cancel_slider(window);
+                if self.notifications.drag.is_none() {
+                    self.set_overflow_open(window, false);
+                }
+                true
+            }
+            Event::Key(VK_ESCAPE) => {
+                if self.notifications.slider.is_some() {
+                    self.cancel_slider(window);
+                } else if self.notifications.drag.is_some() {
+                    self.cancel_drag(window);
+                } else {
+                    self.set_overflow_open(window, false);
+                }
+                true
+            }
+            Event::CaptureLost => {
+                self.cancel_slider(window);
+                if self.notifications.drag.is_some_and(|drag| drag.active) {
+                    self.cancel_drag(window);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn press(&mut self, window: WindowRef, hit: Hit, button: Button, point: PointPx) {
+        if let (Hit::Option(control), Button::Left) = (hit, button)
+            && let Some(steps) = control.steps()
+        {
+            if self.option_enabled(control) {
+                self.start_slider(window, control, &steps, point);
+            }
+            return;
+        }
+        let panel_button = match (hit, button) {
+            (Hit::Slot(slot), Button::Left) => self
+                .notifications
+                .slots
+                .get(slot)
+                .map(|slot| slot.part)
+                .filter(|part| matches!(part, Part::QuickSettings | Part::Clock)),
+            _ => None,
+        };
+        let closes = self.notifications.panel.pressed(panel_button);
+        self.notifications.dismissing = panel_button.filter(|_| closes);
+        if closes {
+            self.stop_focusing(window);
+        }
+        self.notifications.pressed = Some((hit, button));
+        self.show_highlight();
+        let icon = self.notifications.icon_at(hit);
+        match (icon, button) {
+            (Some(index), Button::Left) => {
+                self.notifications.drag = Some(Drag {
+                    icon: self.notifications.icons[index].key,
+                    start: point,
+                    active: false,
+                    target: None,
+                });
+                window.capture();
+            }
+            (Some(index), Button::Right) => {
+                let at = self.screen_point(hit);
+                tray::press(&self.notifications.icons[index], Press::RightDown, at);
+            }
+            (None, _) => {}
+        }
+    }
+
+    /// A button went up over the hit it went down on, or, for a tray icon, anywhere: its
+    /// program hears the release as it heard the press.
+    fn release(&mut self, window: WindowRef, hit: Hit, button: Button, point: PointPx) {
+        let over = self.hit(point) == Some(hit);
+        if let Some(index) = self.notifications.icon_at(hit) {
+            let at = self.screen_point(hit);
+            let icon = &self.notifications.icons[index];
+            match button {
+                Button::Left => {
+                    let now = Instant::now();
+                    let double = self.notifications.last_click.is_some_and(|(key, at)| {
+                        key == icon.key && now - at <= tray::double_click_time()
+                    });
+                    self.notifications.last_click = (!double).then_some((icon.key, now));
+                    let first = if double {
+                        Press::LeftDouble
+                    } else {
+                        Press::LeftDown
+                    };
+                    tray::press(icon, first, at);
+                    tray::press(icon, Press::LeftUp, at);
+                    if matches!(hit, Hit::Cell(_)) && !double {
+                        self.set_overflow_open(window, false);
+                    }
+                }
+                Button::Right => tray::press(icon, Press::RightUp, at),
+            }
+            return;
+        }
+        let slot = match (hit, button, over) {
+            (Hit::Slot(slot), _, _) => slot,
+            (Hit::Footer, Button::Left, true) => return self.set_view(window, View::Settings),
+            (Hit::Option(Control::Back), Button::Left, true) => {
+                return self.set_view(window, View::Icons);
+            }
+            (Hit::Option(Control::Magnification), Button::Left, true) => {
+                return self.toggle_magnification(window);
+            }
+            (Hit::Option(Control::Autostart), Button::Left, true) => {
+                return self.toggle_autostart();
+            }
+            _ => return,
+        };
+        let Some(part) = self.notifications.slots.get(slot).map(|slot| slot.part) else {
+            return;
+        };
+        match (part, button, over) {
+            (_, _, false) => {}
+            (Part::Arrow, Button::Left, true) => {
+                let open = !self.notifications.open;
+                self.set_overflow_open(window, open);
+            }
+            // A second click on the button closes its panel, as on the taskbar: the panel
+            // closes itself on the press, and is not opened again on the release.
+            (Part::QuickSettings | Part::Clock, Button::Left, true)
+                if self.notifications.dismissing.take() == Some(part) => {}
+            (Part::QuickSettings, Button::Left, true) => {
+                self.open_panel(window, part, QUICK_SETTINGS)
+            }
+            (Part::Clock, Button::Left, true) => self.open_panel(window, part, NOTIFICATIONS),
+            (Part::Language, Button::Left, true) => self.next_language(window),
+            (Part::Language, Button::Right, true) => self.language_menu(window, hit),
+            (Part::Battery, _, true) => self.ask_power_mode(),
+            (Part::QuickSettings, Button::Right, true) => self.quick_menu(window),
+            (_, Button::Right, true) => self.area_menu(window, point),
+            (Part::Tray(_), Button::Left, true) => {}
+        }
+    }
+
+    /// The screen point a program is told its icon was clicked at: the icon's center.
+    fn screen_point(&self, hit: Hit) -> PointPx {
+        let geometry = &self.geometry;
+        let scale = geometry.scale;
+        let (x, y) = match hit {
+            Hit::Slot(slot) => (
+                geometry.panel_left
+                    + self
+                        .notifications
+                        .slots
+                        .get(slot)
+                        .map_or(0.0, |slot| slot.center() * scale),
+                (geometry.panel_top + geometry.background_bottom) / 2.0,
+            ),
+            Hit::Cell(cell) => {
+                let rect = self.overflow_rect();
+                let (x, y) = self.notifications.grid.center(cell);
+                (rect.left + x * scale, rect.top + y * scale)
+            }
+            Hit::Overflow | Hit::Footer | Hit::Option(_) => {
+                let rect = self.overflow_rect();
+                (rect.left, rect.top)
+            }
+        };
+        PointPx {
+            x: geometry.window.left + x as i32,
+            y: geometry.window.top + y as i32,
+        }
+    }
+
+    /// Opens one of Windows' panels and remembers which button did, so a second click on it
+    /// closes the panel.
+    fn open_panel(&mut self, window: WindowRef, part: Part, name: &str) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        worker.submit(Job::Launch {
+            name: name.to_owned(),
+        });
+        self.notifications.panel.opened(part, Instant::now());
+        if part == Part::QuickSettings {
+            self.notifications.focus_tries = PANEL_FOCUS_TRIES;
+            window.set_timer(PANEL_TIMER, PANEL_FOCUS_EVERY);
+        } else {
+            self.stop_focusing(window);
+        }
+    }
+
+    /// Gives the quick settings panel the focus once it shows, as the taskbar does: it does
+    /// not take it itself, and without it the panel does not close when the user clicks
+    /// elsewhere, on its button included, or presses Esc.
+    pub(super) fn focus_panel(&mut self, window: WindowRef) {
+        let tries = &mut self.notifications.focus_tries;
+        *tries = tries.saturating_sub(1);
+        if *tries == 0 || apps::bring_forward_shown(QUICK_SETTINGS_WINDOW) {
+            self.stop_focusing(window);
+        }
+    }
+
+    fn stop_focusing(&mut self, window: WindowRef) {
+        self.notifications.focus_tries = 0;
+        window.kill_timer(PANEL_TIMER);
+    }
+
+    fn move_drag(&mut self, window: WindowRef, point: PointPx) {
+        let Some(mut drag) = self.notifications.drag else {
+            return;
+        };
+        let scale = self.geometry.scale;
+        if !drag.active {
+            let (dx, dy) = (
+                (point.x - drag.start.x) as f32,
+                (point.y - drag.start.y) as f32,
+            );
+            if dx.hypot(dy) < style::DRAG_THRESHOLD * scale {
+                return;
+            }
+            drag.active = true;
+            // Both are shown by the same layer.
+            self.end_flight(window);
+            self.notifications.pressed = None;
+            let size = style::TRAY_ICON * scale * style::DRAG_SCALE;
+            let pixels = self
+                .notifications
+                .index_of(drag.icon)
+                .and_then(|index| self.notifications.pixels_of(Entry::Icon(index)));
+            if let Some(scene) = &mut self.scene
+                && let Err(error) = scene.set_ghost(pixels, size)
+            {
+                self.log.warn(format_args!("{error}"));
+            }
+        }
+        if let Some(scene) = &self.scene
+            && let Err(error) = scene.move_ghost(point.x as f32, point.y as f32)
+        {
+            self.log.warn(format_args!("{error}"));
+        }
+        self.dirty = true;
+        let target = self.drop_target(point);
+        if target == Some(Target::Hidden) {
+            if self.notifications.open {
+                self.set_view(window, View::Icons);
+            } else {
+                self.set_overflow_open(window, true);
+            }
+        }
+        let changed = target != drag.target || !self.notifications.drag.is_some_and(|d| d.active);
+        drag.target = target;
+        self.notifications.drag = Some(drag);
+        if changed {
+            self.relayout(window);
+        }
+    }
+
+    /// Where an icon dropped at a client point would go.
+    fn drop_target(&self, point: PointPx) -> Option<Target> {
+        let geometry = &self.geometry;
+        let (x, y) = (point.x as f32, point.y as f32);
+        if self.notifications.open {
+            let rect = self.overflow_rect();
+            if x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom {
+                return Some(Target::Hidden);
+            }
+        }
+        if matches!(self.hit(point), Some(Hit::Slot(0))) {
+            return Some(Target::Hidden);
+        }
+        let near = y >= geometry.panel_top - style::OVERFLOW_GAP * geometry.scale
+            && x >= geometry.panel_left
+            && x < geometry.panel_right;
+        if !near {
+            return None;
+        }
+        let area = &self.notifications;
+        let dragged = area.drag.and_then(|drag| area.index_of(drag.icon));
+        let others = area.shown.iter().filter(|&&i| Some(i) != dragged).count();
+        let from_right = (geometry.panel_right - x) / geometry.scale;
+        Some(Target::Shown(panel::insertion(
+            others,
+            area.widths,
+            from_right,
+        )))
+    }
+
+    /// Puts the dragged icon where it was dropped and saves the order.
+    fn drop_drag(&mut self, window: WindowRef) {
+        let drag = self.notifications.drag.take();
+        self.notifications.pressed = None;
+        window.release_capture();
+        self.hide_ghost();
+        let area = &self.notifications;
+        if let Some(drag) = drag
+            && let Some(target) = drag.target
+            && let Some(index) = area.index_of(drag.icon)
+        {
+            let mut order: Vec<usize> =
+                area.shown.iter().copied().filter(|&i| i != index).collect();
+            if let Target::Shown(at) = target {
+                order.insert(at.min(order.len()), index);
+            }
+            let arranged: Vec<String> = order
+                .iter()
+                .filter_map(|&i| area.names.get(i).cloned().flatten())
+                .collect();
+            let present: Vec<String> = area.names.iter().flatten().cloned().collect();
+            self.settings.tray_shown =
+                panel::rearranged(&self.settings.tray_shown, &present, arranged);
+            self.notifications.split(&self.settings.tray_shown);
+            self.save_settings();
+        }
+        self.relayout(window);
+    }
+
+    fn cancel_drag(&mut self, window: WindowRef) {
+        self.notifications.drag = None;
+        self.notifications.pressed = None;
+        window.release_capture();
+        self.hide_ghost();
+        self.relayout(window);
+    }
+
+    /// Reads the keyboard layout of the window in front and shows it when it changed.
+    pub(super) fn update_language(&mut self, window: WindowRef) {
+        window.kill_timer(LANGUAGE_TIMER);
+        self.notifications.checking_language = false;
+        let others = self.watch_keys(window);
+        let current = input::current();
+        if others || current != self.notifications.language {
+            self.notifications.language = current;
+            self.relayout(window);
+        }
+    }
+
+    /// Reads the layout in a moment, once for all the keys pressed until then.
+    pub(super) fn check_language_soon(&mut self, window: WindowRef) {
+        if !self.notifications.checking_language {
+            self.notifications.checking_language = true;
+            window.set_timer(LANGUAGE_TIMER, LANGUAGE_CHECK);
+        }
+    }
+
+    /// Hears of keys while there is more than one layout to switch between. Returns whether
+    /// the installed layouts are others than before.
+    fn watch_keys(&mut self, window: WindowRef) -> bool {
+        let layouts = input::installed().unwrap_or_default();
+        if layouts == self.notifications.layouts {
+            return false;
+        }
+        self.notifications.layouts = layouts;
+        if self.notifications.layouts.len() < 2 {
+            self.notifications.keys = None;
+        } else if self.notifications.keys.is_none() {
+            match KeyWatch::new(window) {
+                Ok(watch) => self.notifications.keys = Some(watch),
+                Err(error) => self.log.warn(format_args!("{error}")),
+            }
+        }
+        true
+    }
+
+    /// Switches the window in front to the next installed layout, as Win+Space does.
+    fn next_language(&mut self, window: WindowRef) {
+        let installed = match input::installed() {
+            Ok(installed) => installed,
+            Err(error) => return self.log.warn(format_args!("{error}")),
+        };
+        if let Some(next) = input::next(&installed, self.notifications.language) {
+            self.switch_language(window, apps::foreground(), next);
+        }
+    }
+
+    pub(super) fn switch_language(
+        &mut self,
+        window: WindowRef,
+        target: Option<apps::WindowId>,
+        layout: KeyboardLayout,
+    ) {
+        match target {
+            Some(target) if input::switch(target, layout) => {
+                self.check_language_soon(window);
+            }
+            _ => self
+                .log
+                .warn(format_args!("no window in front to switch the layout of")),
+        }
+    }
+
+    /// The installed layouts to choose from, and the language settings.
+    fn language_menu(&mut self, window: WindowRef, hit: Hit) {
+        let installed = match input::installed() {
+            Ok(installed) => installed,
+            Err(error) => return self.log.warn(format_args!("{error}")),
+        };
+        let mut rows: Vec<Row> = installed
+            .into_iter()
+            .map(|layout| Row {
+                checked: layout == self.notifications.language,
+                ..Row::new(
+                    Command::Layout(layout),
+                    layout
+                        .display_name()
+                        .unwrap_or_else(|| "Unknown".to_owned()),
+                )
+            })
+            .collect();
+        rows.push(Row {
+            separated: true,
+            ..Row::new(Command::Settings(LANGUAGE_SETTINGS), "Language settings")
+        });
+        let center = self.screen_point(hit).x - self.geometry.window.left;
+        self.open_menu(window, rows, center as f32, self.geometry.panel_top);
+    }
+
+    /// Shows `rows` above the slot of `part`.
+    pub(super) fn open_part_menu(&mut self, window: WindowRef, part: Part, rows: Vec<Row>) {
+        let slot = self.notifications.slots.iter().find(|s| s.part == part);
+        if let Some(center) = slot.map(Slot::center) {
+            let center = self.geometry.panel_left + center * self.geometry.scale;
+            self.open_menu(window, rows, center, self.geometry.panel_top);
+        }
+    }
+
+    /// Whether the pointer is over the slot of `part`.
+    pub(super) fn is_over(&self, part: Part) -> bool {
+        let hover = self.notifications.hover;
+        hover.is_some_and(|hit| self.part_at(hit) == Some(part))
+    }
+
+    /// The dock's menu, over the notification area.
+    fn area_menu(&mut self, window: WindowRef, at: PointPx) {
+        let rows = vec![Row::new(Command::Exit, "Exit")];
+        self.open_menu(window, rows, at.x as f32, self.geometry.panel_top);
+    }
+
+    pub(super) fn open_settings_page(&self, page: &str) {
+        if let Some(worker) = &self.worker {
+            worker.submit(Job::Launch {
+                name: page.to_owned(),
+            });
+        }
+    }
+
+    pub(super) fn hide_ghost(&mut self) {
+        if let Some(scene) = &mut self.scene
+            && let Err(error) = scene.set_ghost(None, 0.0)
+        {
+            self.log.warn(format_args!("{error}"));
+        }
+        self.dirty = true;
+    }
+}

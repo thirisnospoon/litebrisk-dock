@@ -1,0 +1,10 @@
+//! The dock's rules without I/O or platform types, so they can be tested on their own.
+
+pub mod apps;
+pub mod clock;
+pub mod hop;
+pub mod launchpad;
+pub mod magnify;
+pub mod restart;
+pub mod row;
+pub mod spring;

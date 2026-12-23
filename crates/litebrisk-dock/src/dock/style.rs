@@ -1,0 +1,301 @@
+//! How the dock looks and moves. Lengths are in DIPs.
+
+use std::time::Duration;
+
+use domain::magnify::Metrics;
+use platform::compose::Color;
+use store::Look;
+
+use super::status::Supply;
+
+/// The icon size the proportions below were drawn for; other sizes scale them.
+const REFERENCE_ICON: f32 = 48.0;
+const GAP: f32 = 6.0;
+const PADDING: f32 = 8.0;
+/// Over how many neighbours the growth under the pointer fades.
+const REACH: f32 = 2.6;
+
+/// Icons never shrink below this to fit a narrow screen; the row is clipped instead.
+const MIN_ICON: f32 = 24.0;
+
+/// Space between the background's top and bottom edges and the icons at rest.
+const VERTICAL_PADDING: f32 = 7.0;
+/// Room above the tallest icon, so its top edge is not cut by the window.
+pub(crate) const TOP_ROOM: f32 = 6.0;
+/// Space kept free on each side of the screen.
+pub(crate) const SIDE_MARGIN: f32 = 8.0;
+
+const RADIUS: f32 = 18.0;
+
+/// Space kept between the row of icons and the notification area.
+pub(crate) const PANEL_GAP: f32 = 12.0;
+/// The notification area is as tall as the dock's background up to this height. Its icons and
+/// text keep their size, so past it the area gains only this share of what the background
+/// gains.
+const PANEL_FULL_HEIGHT: f32 = 62.0;
+const PANEL_GROWTH: f32 = 0.35;
+/// The notification area: the side room inside it, and the width of a slot holding a tray
+/// icon or the quick settings button.
+pub(crate) const PANEL_PADDING: f32 = 6.0;
+pub(crate) const PANEL_SLOT: f32 = 30.0;
+pub(crate) const ARROW_SLOT: f32 = 24.0;
+/// The hidden icons: a grid above the arrow, `OVERFLOW_GAP` above the dock's background.
+pub(crate) const OVERFLOW_COLUMNS: usize = 5;
+pub(crate) const OVERFLOW_CELL: f32 = 36.0;
+pub(crate) const OVERFLOW_PADDING: f32 = 8.0;
+pub(crate) const OVERFLOW_GAP: f32 = 8.0;
+pub(crate) const OVERFLOW_RADIUS: f32 = 12.0;
+/// Wide enough for the hint shown while no icon is hidden.
+pub(crate) const OVERFLOW_EMPTY_WIDTH: f32 = 190.0;
+pub(crate) const OVERFLOW_HINT: &str = "Drag icons here to hide them";
+/// The footer under the hidden icons that opens the dock's settings: its height, and the
+/// least width that fits its label.
+pub(crate) const OVERFLOW_FOOTER: f32 = 32.0;
+pub(crate) const OVERFLOW_FOOTER_WIDTH: f32 = 150.0;
+/// How far the hidden icons rise as they open.
+pub(crate) const OVERFLOW_RISE: f32 = 6.0;
+/// How far the pointer moves with a button down before an icon is dragged.
+pub(crate) const DRAG_THRESHOLD: f32 = 4.0;
+/// A dragged icon is shown this much larger, so it reads as lifted.
+pub(crate) const DRAG_SCALE: f32 = 1.2;
+/// The label above an icon that letting go removes.
+pub(crate) const REMOVE_GLYPH: &str = "\u{E74D}";
+pub(crate) const REMOVE_LABEL: &str = "Remove";
+pub(crate) const BADGE_HEIGHT: f32 = 30.0;
+pub(crate) const BADGE_PADDING: f32 = 12.0;
+pub(crate) const BADGE_SPACE: f32 = 7.0;
+/// The label over what the pointer is on: the room around its text and the most width the text
+/// takes, and the room for it above everything else in the window, five lines tall.
+pub(crate) const TIP_PADDING: (f32, f32) = (10.0, 6.0);
+pub(crate) const TIP_WIDTH: f32 = 320.0;
+pub(crate) const TIP_ROOM: f32 = 108.0;
+/// How much an icon taken off the dock shrinks as it fades.
+pub(crate) const LEAVE_SHRINK: f32 = 0.4;
+pub(crate) const TRAY_ICON: f32 = 20.0;
+/// Room on each side of the keyboard layout's name inside its slot.
+pub(crate) const LANGUAGE_PADDING: f32 = 7.0;
+/// Room on each side of the signs of the network, the sound and the battery inside their
+/// slots, and between two of them.
+pub(crate) const STATUS_PADDING: f32 = 7.0;
+pub(crate) const STATUS_SPACE: f32 = 6.0;
+/// The battery's case and the cap at its right end, width and height; the number inside, and
+/// the room between it and the sign before it.
+pub(crate) const BATTERY: (f32, f32) = (34.0, 17.0);
+pub(crate) const BATTERY_CAP: (f32, f32) = (2.0, 6.0);
+pub(crate) const BATTERY_RADIUS: f32 = 5.0;
+pub(crate) const BATTERY_TEXT: f32 = 11.0;
+pub(crate) const BATTERY_SPACE: f32 = 1.5;
+pub(crate) const BATTERY_EMPTY: Color = Color::rgba(255, 255, 255, 0.24);
+/// The number over the charged part.
+pub(crate) const BATTERY_INK: Color = Color::rgba(24, 24, 28, 0.95);
+/// Room on each side of the clock's text inside its slot.
+pub(crate) const CLOCK_PADDING: f32 = 8.0;
+pub(crate) const TEXT_FONT: &str = "Segoe UI Variable Text";
+pub(crate) const TEXT_SIZE: f32 = 12.0;
+pub(crate) const ICON_FONT: &str = "Segoe Fluent Icons";
+pub(crate) const ICON_SIZE: f32 = 16.0;
+/// Glyphs in Segoe Fluent Icons: sliders, for the quick settings button while neither the
+/// network nor the sound is known, and the chevrons of the arrow, up while the hidden icons
+/// are closed.
+pub(crate) const QUICK_SETTINGS_GLYPH: &str = "\u{E9E9}";
+pub(crate) const ARROW_UP_GLYPH: &str = "\u{E70E}";
+pub(crate) const ARROW_DOWN_GLYPH: &str = "\u{E70D}";
+pub(crate) const ARROW_SIZE: f32 = 12.0;
+/// The settings gear, and the chevron that leads back from the settings.
+pub(crate) const GEAR_GLYPH: &str = "\u{E713}";
+/// Marks the current choice in a menu.
+pub(crate) const CHECK_GLYPH: &str = "\u{E73E}";
+/// Closes a window from its preview.
+pub(crate) const CLOSE_GLYPH: &str = "\u{E711}";
+pub(crate) const BACK_GLYPH: &str = "\u{E76B}";
+/// A slider's track and the part of it up to the value, its knob, and a switch.
+pub(crate) const TRACK_FILL: Color = Color::rgba(255, 255, 255, 0.18);
+pub(crate) const VALUE_FILL: Color = Color::rgba(255, 255, 255, 0.85);
+pub(crate) const KNOB_FILL: Color = Color::rgba(255, 255, 255, 0.95);
+pub(crate) const KNOB_ON_FILL: Color = Color::rgba(34, 34, 40, 0.95);
+pub(crate) const TRACK_HEIGHT: f32 = 4.0;
+pub(crate) const THUMB: f32 = 14.0;
+/// The opacity of a setting that does not apply now, such as the magnified size while
+/// magnification is off.
+pub(crate) const DISABLED_OPACITY: f32 = 0.4;
+pub(crate) const TEXT_COLOR: Color = Color::rgba(255, 255, 255, 0.92);
+/// The time and the keyboard layout's name; the day under the time is quieter.
+pub(crate) const STRONG_SIZE: f32 = 13.0;
+pub(crate) const STRONG_WEIGHT: u16 = 600;
+pub(crate) const DAY_SIZE: f32 = 11.0;
+pub(crate) const DAY_COLOR: Color = Color::rgba(255, 255, 255, 0.6);
+pub(crate) const HOVER_FILL: Color = Color::rgba(255, 255, 255, 0.10);
+pub(crate) const PRESSED_FILL: Color = Color::rgba(255, 255, 255, 0.18);
+/// How high an icon hops when its app wants attention, in icon sizes, and the bar that takes
+/// the place of its dot, in dots wide.
+pub(crate) const HOP: f32 = 0.35;
+pub(crate) const ATTENTION_WIDTH: f32 = 3.5;
+pub(crate) const ATTENTION_COLOR: Color = Color::rgba(255, 159, 64, 1.0);
+/// The dot under a running app.
+const DOT: f32 = 4.0;
+
+/// How long magnification takes to come in and to go away.
+pub(crate) const HOVER_SETTLE: Duration = Duration::from_millis(240);
+/// How long icons take to make room for one carried along the row, and a dropped one to reach
+/// its place.
+pub(crate) const ROW_SETTLE: Duration = Duration::from_millis(220);
+/// How long the notification area takes to widen or narrow when an icon comes or goes.
+pub(crate) const PANEL_SETTLE: Duration = Duration::from_millis(160);
+/// How long the hidden icons take to open or close.
+pub(crate) const OVERFLOW_SETTLE: Duration = Duration::from_millis(140);
+
+/// The opacity of an icon while the button is held on it.
+pub(crate) const PRESSED_OPACITY: f32 = 0.6;
+
+/// The dock's background, top and bottom: the wallpaper shows through.
+pub(crate) const FILL: (Color, Color) =
+    (Color::rgba(58, 58, 64, 0.62), Color::rgba(34, 34, 40, 0.72));
+/// The panel above the arrow: dense enough that its text reads over any window behind it.
+pub(crate) const POPUP_FILL: (Color, Color) =
+    (Color::rgba(46, 46, 52, 0.96), Color::rgba(34, 34, 40, 0.97));
+pub(crate) const HIGHLIGHT: Color = Color::rgba(255, 255, 255, 0.20);
+pub(crate) const OUTLINE: Color = Color::rgba(0, 0, 0, 0.35);
+pub(crate) const DOT_COLOR: Color = Color::rgba(255, 255, 255, 0.85);
+
+pub(crate) fn battery_fill(supply: Supply) -> Color {
+    match supply {
+        Supply::PluggedIn => Color::rgba(98, 211, 134, 1.0),
+        Supply::Saving => Color::rgba(245, 200, 90, 1.0),
+        Supply::Low => Color::rgba(255, 112, 102, 1.0),
+        Supply::OnBattery => Color::rgba(255, 255, 255, 0.88),
+    }
+}
+
+/// The sign before the number, a bolt or a leaf, with its font and size: the bolt of the icon
+/// font is an outline, too thin at this size.
+pub(crate) fn battery_glyph(supply: Supply) -> Option<(&'static str, f32, &'static str)> {
+    match supply {
+        Supply::PluggedIn => Some(("Segoe UI Symbol", 14.0, "\u{26A1}")),
+        Supply::Saving => Some((ICON_FONT, 9.0, "\u{E8BE}")),
+        Supply::Low | Supply::OnBattery => None,
+    }
+}
+
+/// The dock's lengths for one icon size, in DIPs: spacing and corners grow with the icons, so
+/// a larger dock keeps the same shape.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Proportions {
+    pub(crate) metrics: Metrics,
+    pub(crate) vertical_padding: f32,
+    pub(crate) radius: f32,
+    pub(crate) dot: f32,
+    /// Space between the background and the bottom of the screen; it does not grow with
+    /// the icons.
+    pub(crate) bottom_margin: f32,
+}
+
+impl Proportions {
+    /// The dock as `look` describes it; without magnification icons keep their size under
+    /// the pointer.
+    pub(crate) fn new(look: &Look) -> Self {
+        let icon = look.icon_size as f32;
+        let k = icon / REFERENCE_ICON;
+        Self {
+            metrics: Metrics {
+                icon,
+                gap: GAP * k,
+                padding: PADDING * k,
+                max_scale: if look.magnification {
+                    look.magnified_size as f32 / 100.0
+                } else {
+                    1.0
+                },
+                reach: REACH,
+            },
+            vertical_padding: VERTICAL_PADDING * k,
+            radius: RADIUS * k,
+            dot: DOT * k,
+            bottom_margin: look.bottom_margin as f32,
+        }
+    }
+
+    /// The dock with icons `icon_size` DIPs wide and the other settings at their defaults.
+    #[cfg(test)]
+    pub(crate) fn sized(icon_size: u32, magnification: bool) -> Self {
+        Self::new(&Look {
+            icon_size,
+            magnification,
+            magnified_size: store::settings::DEFAULT_MAGNIFIED_SIZE,
+            bottom_margin: store::settings::DEFAULT_BOTTOM_MARGIN,
+        })
+    }
+
+    /// The same dock with its icons shrunk, if needed, so `count` of them fit on a screen
+    /// `width` DIPs wide. Spacing stays, so the row keeps its rhythm while the icons shrink.
+    pub(crate) fn fitted(&self, count: usize, width: f32) -> Self {
+        let available = width - 2.0 * SIDE_MARGIN;
+        let metrics = self.metrics;
+        if count == 0 || metrics.rest_width(count) <= available {
+            return *self;
+        }
+        let n = count as f32;
+        let icon = (available - 2.0 * metrics.padding - (n - 1.0) * metrics.gap) / n;
+        Self {
+            metrics: Metrics {
+                icon: icon.max(MIN_ICON),
+                ..metrics
+            },
+            ..*self
+        }
+    }
+}
+
+/// The notification area's height next to a background `background` DIPs tall.
+pub(crate) fn panel_height(background: f32) -> f32 {
+    let extra = (background - PANEL_FULL_HEIGHT).max(0.0);
+    background - extra * (1.0 - PANEL_GROWTH)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_notification_area_grows_slower_than_a_large_dock() {
+        assert_eq!(panel_height(46.0), 46.0);
+        assert_eq!(panel_height(PANEL_FULL_HEIGHT), PANEL_FULL_HEIGHT);
+        let large = panel_height(2.0 * PANEL_FULL_HEIGHT);
+        assert!(large > PANEL_FULL_HEIGHT && large < 1.5 * PANEL_FULL_HEIGHT);
+    }
+
+    #[test]
+    fn a_few_icons_keep_their_size() {
+        let dock = Proportions::sized(48, true);
+        assert_eq!(dock.fitted(8, 1920.0), dock);
+    }
+
+    #[test]
+    fn many_icons_shrink_to_fit() {
+        let dock = Proportions::sized(48, true);
+        let fitted = dock.fitted(40, 1280.0);
+        assert!(fitted.metrics.rest_width(40) <= 1280.0 - 2.0 * SIDE_MARGIN + 0.01);
+        assert!(fitted.metrics.icon < 48.0);
+        assert_eq!(fitted.radius, dock.radius);
+    }
+
+    #[test]
+    fn icons_stop_shrinking_at_the_minimum() {
+        let fitted = Proportions::sized(48, true).fitted(500, 800.0);
+        assert_eq!(fitted.metrics.icon, MIN_ICON);
+    }
+
+    #[test]
+    fn lengths_grow_with_the_icon() {
+        let small = Proportions::sized(48, true);
+        let large = Proportions::sized(96, true);
+        assert_eq!(large.metrics.gap, 2.0 * small.metrics.gap);
+        assert_eq!(large.radius, 2.0 * small.radius);
+        assert_eq!(large.metrics.max_scale, small.metrics.max_scale);
+    }
+
+    #[test]
+    fn without_magnification_the_tallest_icon_is_the_resting_one() {
+        let dock = Proportions::sized(64, false);
+        assert_eq!(dock.metrics.max_icon(), 64.0);
+    }
+}

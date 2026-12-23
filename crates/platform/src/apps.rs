@@ -1,0 +1,366 @@
+//! Apps with windows on the desktop, as the taskbar sees them (ADR 0005).
+
+use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DeregisterShellHookWindow, EnumWindows, FindWindowW, GW_OWNER, GWL_EXSTYLE, GetClassNameW,
+    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible, PostMessageW, RegisterShellHookWindow, SC_CLOSE, SW_MINIMIZE,
+    SW_RESTORE, SetForegroundWindow, ShowWindowAsync, WM_SYSCOMMAND, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+};
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
+
+use crate::error::Context;
+use crate::handle::OwnedHandle;
+use crate::shell::take_co_string;
+use crate::window::WindowRef;
+use crate::{Error, Result};
+
+/// The most windows listed; far past any real desktop.
+const MAX_WINDOWS: usize = 1024;
+/// Explorer's desktop windows, visible and unowned but never on the taskbar.
+const DESKTOP_CLASSES: [&str; 2] = ["Progman", "WorkerW"];
+/// The AppUserModelID Explorer gives its folder windows. It sets it for its whole process,
+/// which other programs cannot read, so it is supplied here for windows of Explorer that do
+/// not carry an id of their own.
+const EXPLORER_APP_ID: &str = "Microsoft.Windows.Explorer";
+
+/// A top-level window, by handle. Only compared and passed back to this module; a window that
+/// has closed since makes the calls that take it do nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WindowId(isize);
+
+impl WindowId {
+    pub(crate) fn of(hwnd: HWND) -> Option<Self> {
+        (!hwnd.is_invalid()).then_some(Self(hwnd.0 as isize))
+    }
+
+    pub(crate) fn hwnd(self) -> HWND {
+        HWND(self.0 as *mut _)
+    }
+}
+
+/// A window the taskbar would show, and what names its app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppWindow {
+    pub id: WindowId,
+    /// The window's AppUserModelID, when its app sets one.
+    pub app_id: Option<String>,
+    /// The full path of the window's executable; `None` when its process cannot be opened.
+    pub exe: Option<String>,
+}
+
+/// The windows the taskbar would show, front to back, without this process's own.
+#[must_use]
+pub fn app_windows() -> Vec<AppWindow> {
+    let mut handles: Vec<HWND> = Vec::new();
+    // SAFETY: `collect` runs only during the call and receives a pointer to `handles`, which
+    // outlives it. A failed enumeration leaves what was collected.
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM((&raw mut handles) as isize)) };
+    let own = std::process::id();
+    let explorer = system_explorer();
+    handles
+        .into_iter()
+        .filter(|&hwnd| shows_on_taskbar(hwnd))
+        .filter_map(|hwnd| {
+            let mut pid = 0;
+            // SAFETY: a valid out pointer; a window that has gone returns 0.
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            if pid == 0 || pid == own {
+                return None;
+            }
+            let process = Process::open(pid);
+            let exe = process.as_ref().and_then(Process::image_path);
+            let is_explorer = exe
+                .as_deref()
+                .zip(explorer.as_deref())
+                .is_some_and(|(exe, explorer)| exe.eq_ignore_ascii_case(explorer));
+            let app_id = window_app_id(hwnd)
+                .or_else(|| process.as_ref().and_then(Process::app_id))
+                .or_else(|| is_explorer.then(|| EXPLORER_APP_ID.to_owned()));
+            Some(AppWindow {
+                id: WindowId(hwnd.0 as isize),
+                app_id,
+                exe,
+            })
+        })
+        .filter(|w| w.app_id.is_some() || w.exe.is_some())
+        .collect()
+}
+
+/// The window in front, if it is another program's.
+#[must_use]
+pub fn foreground() -> Option<WindowId> {
+    // SAFETY: no arguments.
+    WindowId::of(unsafe { GetForegroundWindow() })
+}
+
+/// Whether `window` is a program's window or the desktop: something the user turned to, not
+/// one of Windows' own panels.
+#[must_use]
+pub fn is_user_window(window: WindowId) -> bool {
+    let hwnd = window.hwnd();
+    shows_on_taskbar(hwnd) || is_desktop(hwnd)
+}
+
+/// Brings the shown top-level window of `class` to the front. True once it is in front;
+/// false while no such window shows or the foreground cannot be set. Works only while this
+/// process may set the foreground window, as it may while one of its windows is active.
+pub fn bring_forward_shown(class: &str) -> bool {
+    // SAFETY: the class string outlives the call; no window name is matched.
+    let Ok(hwnd) = (unsafe { FindWindowW(&HSTRING::from(class), PCWSTR::null()) }) else {
+        return false;
+    };
+    // SAFETY: a plain query on a window just found; a window that has gone reads as hidden.
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() || cloaked(hwnd) {
+        return false;
+    }
+    // SAFETY: plain calls on a window handle; on a window that has gone they fail harmlessly.
+    let _ = unsafe { SetForegroundWindow(hwnd) };
+    // SAFETY: no arguments.
+    let front = unsafe { GetForegroundWindow() };
+    front == hwnd
+}
+
+/// Brings `window` to the front, restoring it if it is minimized. Works only while this
+/// process may set the foreground window, as it may right after the user clicked it.
+pub fn activate(window: WindowId) {
+    let hwnd = window.hwnd();
+    // SAFETY: plain calls on a window handle; on a window that has gone they fail harmlessly.
+    // The asynchronous show does not wait for the window's thread, which may be hung.
+    if unsafe { IsIconic(hwnd) }.as_bool() {
+        // SAFETY: as above.
+        let _ = unsafe { ShowWindowAsync(hwnd, SW_RESTORE) };
+    }
+    // SAFETY: as above.
+    let _ = unsafe { SetForegroundWindow(hwnd) };
+}
+
+/// The title of `window`, as Windows keeps it: its program is not asked, so a hung one does
+/// not hold the caller up.
+#[must_use]
+pub fn title(window: WindowId) -> String {
+    let mut buffer = [0u16; 256];
+    // SAFETY: the slice is the buffer the call fills; a window that has gone has no title.
+    let len = unsafe { GetWindowTextW(window.hwnd(), &mut buffer) };
+    let len = usize::try_from(len).unwrap_or(0).min(buffer.len());
+    String::from_utf16_lossy(&buffer[..len])
+}
+
+/// Asks `window` to close, as its own close button does: its program may ask the user first, or
+/// stay open. Fails for a window of an elevated program while this one is not.
+pub fn request_close(window: WindowId) -> Result<()> {
+    // SAFETY: posts to a window handle; on a window that has gone it fails.
+    unsafe {
+        PostMessageW(
+            Some(window.hwnd()),
+            WM_SYSCOMMAND,
+            WPARAM(SC_CLOSE as usize),
+            LPARAM(0),
+        )
+    }
+    .context("close a window")
+}
+
+/// Minimizes `window` without waiting for its thread.
+pub fn minimize(window: WindowId) {
+    // SAFETY: a plain call on a window handle; on a window that has gone it fails harmlessly.
+    let _ = unsafe { ShowWindowAsync(window.hwnd(), SW_MINIMIZE) };
+}
+
+unsafe extern "system" fn collect(hwnd: HWND, handles: LPARAM) -> BOOL {
+    // SAFETY: `handles` is the pointer `app_windows` passed, valid for the whole enumeration,
+    // and nothing else touches the vector meanwhile.
+    let handles = unsafe { &mut *(handles.0 as *mut Vec<HWND>) };
+    handles.push(hwnd);
+    BOOL::from(handles.len() < MAX_WINDOWS)
+}
+
+/// The taskbar's rules for which windows get a button (ADR 0005, "Which windows count").
+fn shows_on_taskbar(hwnd: HWND) -> bool {
+    // SAFETY: plain queries on a window handle; they read the window's own data without
+    // sending it messages, and return defaults for a window that has gone.
+    let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+    if !visible || cloaked(hwnd) || is_desktop(hwnd) {
+        return false;
+    }
+    // SAFETY: as above.
+    let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+    if ex_style & WS_EX_APPWINDOW.0 != 0 {
+        return true;
+    }
+    // SAFETY: as above.
+    let owner = unsafe { GetWindow(hwnd, GW_OWNER) };
+    owner.is_err() && ex_style & WS_EX_TOOLWINDOW.0 == 0 && ex_style & WS_EX_NOACTIVATE.0 == 0
+}
+
+fn cloaked(hwnd: HWND) -> bool {
+    let mut cloaked = 0u32;
+    // SAFETY: `cloaked` is a writable u32, the size DWMWA_CLOAKED returns.
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        )
+    }
+    .is_ok()
+        && cloaked != 0
+}
+
+fn is_desktop(hwnd: HWND) -> bool {
+    let mut class = [0u16; 32];
+    // SAFETY: the buffer and its length match; the class name is the window's own data.
+    let len = unsafe { GetClassNameW(hwnd, &mut class) };
+    let class = String::from_utf16_lossy(&class[..usize::try_from(len).unwrap_or(0)]);
+    DESKTOP_CLASSES.contains(&class.as_str())
+}
+
+/// The AppUserModelID set on the window itself, as browsers do for their web apps.
+fn window_app_id(hwnd: HWND) -> Option<String> {
+    // SAFETY: reads the window's property store, which the window's process wrote as window
+    // properties; no message is sent to the window.
+    let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(hwnd) }.ok()?;
+    // SAFETY: a known key; the value is owned by the returned PROPVARIANT.
+    let value = unsafe { store.GetValue(&PKEY_AppUserModel_ID) }.ok()?;
+    // SAFETY: `value` is a valid PROPVARIANT; an empty or non-string value is an error.
+    let text = unsafe { PropVariantToStringAlloc(&value) }.ok()?;
+    let id = take_co_string(text);
+    (!id.is_empty()).then_some(id)
+}
+
+/// The path of Windows' own `explorer.exe`.
+fn system_explorer() -> Option<String> {
+    let mut buffer = [0u16; 260];
+    // SAFETY: the slice is the buffer the call fills; the length written is returned.
+    let len = unsafe { GetSystemWindowsDirectoryW(Some(&mut buffer)) } as usize;
+    let folder = buffer.get(..len).filter(|f| !f.is_empty())?;
+    Some(format!(
+        r"{}\explorer.exe",
+        String::from_utf16_lossy(folder)
+    ))
+}
+
+/// Tells a window when top-level windows are created, destroyed or activated, as
+/// [`Event::WindowsChanged`](crate::window::Event::WindowsChanged). Stops when dropped.
+#[derive(Debug)]
+pub struct WindowWatch(HWND);
+
+impl WindowWatch {
+    pub fn new(window: WindowRef) -> Result<Self> {
+        let hwnd = window.hwnd();
+        // SAFETY: a live window of this thread; undone in `drop`.
+        if unsafe { RegisterShellHookWindow(hwnd) }.as_bool() {
+            Ok(Self(hwnd))
+        } else {
+            Err(Error::last("watch for windows"))
+        }
+    }
+}
+
+impl Drop for WindowWatch {
+    fn drop(&mut self) {
+        // SAFETY: the window registered in `new`; a window that is already gone fails quietly.
+        let _ = unsafe { DeregisterShellHookWindow(self.0) };
+    }
+}
+
+/// Another process, opened only to read what names it.
+pub(crate) struct Process(OwnedHandle);
+
+impl Process {
+    pub(crate) fn open(pid: u32) -> Option<Self> {
+        // SAFETY: opens a query handle, owned below and closed on drop.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+        // SAFETY: a new handle that nothing else closes.
+        Some(Self(unsafe { OwnedHandle::new(handle) }))
+    }
+
+    pub(crate) fn image_path(&self) -> Option<String> {
+        let mut buffer = vec![0u16; 32 * 1024];
+        let mut len = buffer.len() as u32;
+        // SAFETY: the buffer and its length match; `len` receives the characters written.
+        unsafe {
+            QueryFullProcessImageNameW(
+                self.0.raw(),
+                PROCESS_NAME_WIN32,
+                PWSTR(buffer.as_mut_ptr()),
+                &mut len,
+            )
+        }
+        .ok()?;
+        buffer.truncate(len as usize);
+        Some(String::from_utf16_lossy(&buffer))
+    }
+
+    /// The AppUserModelID of a packaged (Store or MSIX) process; `None` for others.
+    fn app_id(&self) -> Option<String> {
+        // APPLICATION_USER_MODEL_ID_MAX_LENGTH, including the terminating NUL.
+        let mut buffer = [0u16; 130];
+        let mut len = buffer.len() as u32;
+        // SAFETY: the buffer and its length match; `len` receives the length with the NUL.
+        let status = unsafe {
+            GetApplicationUserModelId(self.0.raw(), &mut len, Some(PWSTR(buffer.as_mut_ptr())))
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let text = buffer.get(..(len as usize).saturating_sub(1))?;
+        (!text.is_empty()).then(|| String::from_utf16_lossy(text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listing_windows_leaves_out_this_process() {
+        let own = std::process::id();
+        for window in app_windows() {
+            let mut pid = 0;
+            // SAFETY: a valid out pointer.
+            unsafe { GetWindowThreadProcessId(window.id.hwnd(), Some(&mut pid)) };
+            assert_ne!(pid, own);
+        }
+    }
+
+    #[test]
+    fn a_closed_window_is_handled_quietly() {
+        let gone = WindowId(0x7fff_fff0);
+        activate(gone);
+        minimize(gone);
+        assert_eq!(title(gone), "");
+        assert!(request_close(gone).is_err());
+        assert!(!shows_on_taskbar(gone.hwnd()));
+    }
+
+    #[test]
+    fn explorer_is_found_in_the_windows_folder() {
+        let explorer = system_explorer().unwrap();
+        assert!(std::path::Path::new(&explorer).is_file(), "{explorer}");
+    }
+
+    #[test]
+    fn an_unknown_process_cannot_be_opened() {
+        assert!(Process::open(u32::MAX - 3).is_none());
+    }
+
+    #[test]
+    fn this_process_has_a_path_and_no_package() {
+        let process = Process::open(std::process::id()).unwrap();
+        let path = process.image_path().unwrap();
+        assert!(path.to_ascii_lowercase().ends_with(".exe"), "{path}");
+        assert_eq!(process.app_id(), None);
+    }
+}

@@ -1,0 +1,408 @@
+//! The shell thread: the calls that may block (icons, launching, reading other programs'
+//! windows) run here, never on the UI thread. Results come back through a channel and a
+//! wake-up posted to the window.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::Duration;
+
+use domain::apps::AppKey;
+use domain::launchpad::Order;
+use platform::apps::{self, WindowId};
+use platform::autostart;
+use platform::network::{self, Network, NetworkWatch};
+use platform::power::{self, PowerMode};
+use platform::shell::{self, Apartment, Pixels};
+use platform::signal::Signal;
+use platform::sound::{Sound, Volume};
+use platform::tray::{IconImage, IconKey};
+use platform::window::Waker;
+use store::Settings;
+use store::cache::Cache;
+
+use crate::product::AUTOSTART_TASK;
+
+/// The most apps whose shell names are remembered between listings.
+const MAX_NAMES: usize = 256;
+
+pub(crate) enum Job {
+    Icon {
+        /// Results for an older generation (an earlier scale) are ignored.
+        generation: u64,
+        name: String,
+        size: u32,
+    },
+    Launch {
+        name: String,
+    },
+    /// What the app of an item is called.
+    Title {
+        name: String,
+    },
+    /// What names the app each pin opens.
+    Identify {
+        generation: u64,
+        names: Vec<String>,
+    },
+    /// The windows the taskbar would show.
+    Windows,
+    /// Draws a copy of a tray icon at `size` pixels.
+    TrayIcon {
+        generation: u64,
+        key: IconKey,
+        image: Arc<IconImage>,
+        size: u32,
+    },
+    /// Writes the settings; jobs run in order, so the last save wins.
+    Save {
+        settings: Settings,
+        path: PathBuf,
+    },
+    /// Writes the programs and icons the launchpad shows first.
+    SaveCache {
+        cache: Cache,
+        path: PathBuf,
+    },
+    /// Writes the launchpad's order, likewise.
+    SaveOrder {
+        order: Order,
+        path: PathBuf,
+    },
+    /// Turns the start at sign-in on or off, or only reads it (`None`).
+    Autostart {
+        turn: Option<bool>,
+    },
+    /// Reads the volume, after changing it when `change` says so. The first one also starts
+    /// raising the signal when it changes.
+    Sound {
+        signal: Signal,
+        change: Option<SoundChange>,
+    },
+    /// Reads the network. The first one also starts raising the signal when it changes.
+    Network {
+        signal: Signal,
+    },
+    /// Reads the power mode of a power source, after setting it to `set`.
+    PowerMode {
+        plugged_in: bool,
+        set: Option<PowerMode>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum SoundChange {
+    /// By this much of the whole range.
+    Volume(f32),
+    Muted(bool),
+}
+
+/// A window the taskbar would show, with what names its app.
+#[derive(Debug, Clone)]
+pub(crate) struct Running {
+    pub(crate) window: WindowId,
+    pub(crate) key: AppKey,
+    /// The shell name that shows the app's icon and pins it; `None` when it has none.
+    pub(crate) name: Option<String>,
+}
+
+pub(crate) enum Done {
+    Icon {
+        generation: u64,
+        name: String,
+        result: platform::Result<Pixels>,
+    },
+    Launch {
+        result: platform::Result<()>,
+    },
+    Title {
+        name: String,
+        result: platform::Result<String>,
+    },
+    Identify {
+        generation: u64,
+        keys: Vec<AppKey>,
+    },
+    Windows(Vec<Running>),
+    Save {
+        result: store::Result<()>,
+    },
+    /// Whether the dock starts at sign-in now.
+    Autostart {
+        turn: Option<bool>,
+        result: platform::Result<bool>,
+    },
+    /// The volume; `None` without an output device.
+    Sound(platform::Result<Option<Volume>>),
+    /// The network; `None` when the PC is on none.
+    Network(platform::Result<Option<Network>>),
+    PowerMode {
+        plugged_in: bool,
+        set: Option<PowerMode>,
+        /// `None` when the active power plan has no modes.
+        result: platform::Result<Option<PowerMode>>,
+    },
+    TrayIcon {
+        generation: u64,
+        key: IconKey,
+        /// The copy that was drawn; a newer copy of the same icon makes this result stale.
+        image: Arc<IconImage>,
+        result: platform::Result<Pixels>,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) struct Worker {
+    jobs: Sender<Job>,
+    done: Receiver<Done>,
+}
+
+impl Worker {
+    /// Starts the thread. It ends when the `Worker` is dropped and its current call returns;
+    /// it is not joined, because a shell call can block for as long as a network share takes
+    /// to answer and the UI must not wait for it.
+    pub(crate) fn spawn(waker: Waker) -> std::io::Result<Self> {
+        let (jobs, inbox) = mpsc::channel::<Job>();
+        let (outbox, done) = mpsc::channel::<Done>();
+        thread::Builder::new().name("shell".into()).spawn(move || {
+            let apartment = Apartment::enter();
+            let mut kept = Kept::default();
+            for job in inbox {
+                let result = match &apartment {
+                    Ok(_) => run(job, &mut kept),
+                    Err(error) => fail(job, error),
+                };
+                if outbox.send(result).is_err() || !waker.wake() {
+                    break;
+                }
+            }
+        })?;
+        Ok(Self { jobs, done })
+    }
+
+    /// Queues `job`. A worker that has stopped drops it; the caller sees no result, which is
+    /// what an icon that never loads looks like.
+    pub(crate) fn submit(&self, job: Job) {
+        let _ = self.jobs.send(job);
+    }
+
+    /// Lets another thread queue jobs.
+    pub(crate) fn sender(&self) -> Sender<Job> {
+        self.jobs.clone()
+    }
+
+    /// The next finished job, without waiting.
+    pub(crate) fn next(&self) -> Option<Done> {
+        // Empty and disconnected both mean nothing more to handle now.
+        self.done.try_recv().ok()
+    }
+
+    /// The next finished job, waiting for it at most `limit`.
+    pub(crate) fn next_within(&self, limit: Duration) -> Option<Done> {
+        self.done.recv_timeout(limit).ok()
+    }
+}
+
+fn run(job: Job, kept: &mut Kept) -> Done {
+    match job {
+        Job::Icon {
+            generation,
+            name,
+            size,
+        } => Done::Icon {
+            generation,
+            result: shell::icon(&name, size),
+            name,
+        },
+        Job::Launch { name } => Done::Launch {
+            result: shell::launch(&name),
+        },
+        Job::Title { name } => Done::Title {
+            result: shell::title(&name),
+            name,
+        },
+        Job::Identify { generation, names } => Done::Identify {
+            generation,
+            keys: names
+                .iter()
+                .map(|name| match shell::identity(name) {
+                    Ok(identity) => {
+                        AppKey::new(identity.app_id.as_deref(), identity.exe.as_deref())
+                    }
+                    Err(_) => AppKey::default(),
+                })
+                .collect(),
+        },
+        Job::Save { settings, path } => Done::Save {
+            result: settings.save(&path),
+        },
+        Job::SaveOrder { order, path } => save_order(&order, &path),
+        Job::SaveCache { cache, path } => Done::Save {
+            result: cache.save(&path),
+        },
+        Job::TrayIcon {
+            generation,
+            key,
+            image,
+            size,
+        } => tray_icon(generation, key, image, size),
+        Job::Autostart { turn } => Done::Autostart {
+            turn,
+            result: start_at_sign_in(turn),
+        },
+        Job::Sound { signal, change } => Done::Sound(kept.sound(signal, change)),
+        Job::Network { signal } => Done::Network(kept.network(signal)),
+        Job::PowerMode { plugged_in, set } => Done::PowerMode {
+            plugged_in,
+            set,
+            result: set
+                .map_or(Ok(()), |mode| power::set_mode(plugged_in, mode))
+                .and_then(|()| power::mode(plugged_in)),
+        },
+        Job::Windows => Done::Windows(
+            apps::app_windows()
+                .into_iter()
+                .map(|window| {
+                    let key = AppKey::new(window.app_id.as_deref(), window.exe.as_deref());
+                    Running {
+                        window: window.id,
+                        name: kept.names.get(&key, &window),
+                        key,
+                    }
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// Whether the dock starts at sign-in, after changing it when `turn` says so.
+fn start_at_sign_in(turn: Option<bool>) -> platform::Result<bool> {
+    let exe = platform::process::this_executable()?;
+    match turn {
+        Some(true) => autostart::turn_on(AUTOSTART_TASK, &exe)?,
+        Some(false) => autostart::turn_off(AUTOSTART_TASK)?,
+        None => {}
+    }
+    autostart::is_on(AUTOSTART_TASK, &exe)
+}
+
+/// Without COM nothing on this thread works; every job reports that.
+fn fail(job: Job, error: &platform::Error) -> Done {
+    match job {
+        Job::Icon {
+            generation, name, ..
+        } => Done::Icon {
+            generation,
+            name,
+            result: Err(error.clone()),
+        },
+        Job::Launch { .. } => Done::Launch {
+            result: Err(error.clone()),
+        },
+        Job::Title { name } => Done::Title {
+            name,
+            result: Err(error.clone()),
+        },
+        Job::Identify { generation, names } => Done::Identify {
+            generation,
+            keys: vec![AppKey::default(); names.len()],
+        },
+        Job::Windows => Done::Windows(Vec::new()),
+        Job::Sound { .. } => Done::Sound(Err(error.clone())),
+        Job::Network { .. } => Done::Network(Err(error.clone())),
+        Job::PowerMode { plugged_in, set } => Done::PowerMode {
+            plugged_in,
+            set,
+            result: Err(error.clone()),
+        },
+        Job::Autostart { turn } => Done::Autostart {
+            turn,
+            result: Err(error.clone()),
+        },
+        // Saving and drawing tray icons need no COM.
+        Job::SaveCache { cache, path } => Done::Save {
+            result: cache.save(&path),
+        },
+        Job::SaveOrder { order, path } => save_order(&order, &path),
+        Job::Save { settings, path } => Done::Save {
+            result: settings.save(&path),
+        },
+        Job::TrayIcon {
+            generation,
+            key,
+            image,
+            size,
+        } => tray_icon(generation, key, image, size),
+    }
+}
+
+fn save_order(order: &Order, path: &Path) -> Done {
+    Done::Save {
+        result: store::launchpad::save(order, path),
+    }
+}
+
+fn tray_icon(generation: u64, key: IconKey, image: Arc<IconImage>, size: u32) -> Done {
+    Done::TrayIcon {
+        generation,
+        key,
+        result: image.pixels(size),
+        image,
+    }
+}
+
+/// What the thread keeps between jobs.
+#[derive(Default)]
+struct Kept {
+    names: Names,
+    sound: Option<Sound>,
+    network: Option<NetworkWatch>,
+}
+
+impl Kept {
+    fn sound(
+        &mut self,
+        signal: Signal,
+        change: Option<SoundChange>,
+    ) -> platform::Result<Option<Volume>> {
+        let sound = match &mut self.sound {
+            Some(sound) => sound,
+            none => none.insert(Sound::new(signal)?),
+        };
+        match change {
+            Some(SoundChange::Volume(by)) => sound.change(by)?,
+            Some(SoundChange::Muted(muted)) => sound.set_muted(muted)?,
+            None => {}
+        }
+        Ok(sound.read())
+    }
+
+    fn network(&mut self, signal: Signal) -> platform::Result<Option<Network>> {
+        // Watched before it is read, so no change falls between the two.
+        if self.network.is_none() {
+            self.network = Some(NetworkWatch::new(signal)?);
+        }
+        network::current()
+    }
+}
+
+/// Shell names found for apps, so a listing looks each app up once rather than on every
+/// window event.
+#[derive(Default)]
+struct Names(HashMap<AppKey, Option<String>>);
+
+impl Names {
+    fn get(&mut self, key: &AppKey, window: &apps::AppWindow) -> Option<String> {
+        if let Some(name) = self.0.get(key) {
+            return name.clone();
+        }
+        if self.0.len() >= MAX_NAMES {
+            self.0.clear();
+        }
+        let name = shell::app_item(window.app_id.as_deref(), window.exe.as_deref());
+        self.0.insert(key.clone(), name.clone());
+        name
+    }
+}
