@@ -121,6 +121,18 @@ impl DataDir {
         self.root.join(cache::FILE)
     }
 
+    /// The icons the dock starts with.
+    #[must_use]
+    pub fn icon_cache_path(&self) -> PathBuf {
+        self.root.join(cache::PINS_FILE)
+    }
+
+    /// Where an update is downloaded to.
+    #[must_use]
+    pub fn updates(&self) -> PathBuf {
+        self.root.join("updates")
+    }
+
     #[must_use]
     pub fn logs(&self) -> PathBuf {
         self.root.join("logs")

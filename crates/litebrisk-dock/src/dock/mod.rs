@@ -13,6 +13,7 @@ mod scene;
 mod settings;
 mod status;
 mod style;
+mod switcher;
 mod worker;
 
 use std::process::ExitCode;
@@ -24,17 +25,21 @@ use platform::window::{Options, Window};
 
 use crate::product;
 use app::Dock;
+use domain::switching::Command;
 use launchpad::Launchpad;
 pub(crate) use launchpad::{ICONS, run_icons};
+use switcher::Switcher;
 
 /// The longest wait for a compositor tick; it normally returns within one refresh.
 const FRAME_LIMIT: Duration = Duration::from_millis(100);
 
-pub(crate) fn run() -> ExitCode {
+/// Runs the dock. `beside` when another one runs and is to be replaced (ADR 0014).
+pub(crate) fn run(beside: bool) -> ExitCode {
     platform::process::name_this_thread("ui");
     let (data, log) = product::open("dock");
     let log = Rc::new(log);
     let mut launchpad = Launchpad::new(Rc::clone(&log));
+    let mut switcher = Switcher::new(Rc::clone(&log));
     let options = Options {
         class: product::DOCK_CLASS,
         title: product::TITLE,
@@ -48,7 +53,7 @@ pub(crate) fn run() -> ExitCode {
         // Nothing to log to that the dock still owns; the supervisor logs the exit code.
         Err(_) => return ExitCode::FAILURE,
     };
-    window.with(Dock::start);
+    window.with(|dock, window| dock.start(window, beside));
 
     // Sleep in `wait` while nothing changes. After a frame, wait for the compositor's next tick
     // before looking again, so a burst of input makes one frame per refresh, and an animation
@@ -65,10 +70,13 @@ pub(crate) fn run() -> ExitCode {
         }
         drew = window.with(Dock::frame).unwrap_or(false);
         drew |= run_launchpad(&window, &mut launchpad);
+        drew |= run_switcher(&window, &mut switcher);
+        window.with(Dock::arrive_when_ready);
         if drew {
             event_loop::wait_for_frame(FRAME_LIMIT);
         }
     };
+    drop(switcher);
     drop(launchpad);
     drop(window);
     ExitCode::from(u8::try_from(code).unwrap_or(1))
@@ -87,6 +95,37 @@ fn run_launchpad(window: &Window<Dock>, launchpad: &mut Launchpad) -> bool {
     }
     let (drew, requests) = launchpad.frame();
     let open = launchpad.is_open();
-    window.with(|dock, _| dock.serve_launchpad(open, requests));
+    window.with(|dock, window| dock.serve_launchpad(window, open, requests));
+    drew
+}
+
+/// Passes Alt+Tab on to the switcher and makes its frame. Returns whether it drew.
+fn run_switcher(window: &Window<Dock>, switcher: &mut Switcher) -> bool {
+    let (commands, due, takes_keys) = window
+        .with(|dock, _| {
+            let commands = dock.take_switch_commands();
+            (commands, dock.take_switch_due(), dock.takes_alt_tab())
+        })
+        .unwrap_or_default();
+    for command in commands {
+        match command {
+            Command::Next | Command::Previous if !switcher.is_choosing() => {
+                if let Some(opening) = window.with(Dock::begin_switch).flatten() {
+                    switcher.begin(opening, command == Command::Next);
+                }
+            }
+            command => switcher.command(command),
+        }
+    }
+    if !takes_keys {
+        switcher.cancel();
+    }
+    if due {
+        switcher.show();
+    }
+    let (drew, clicked) = switcher.frame();
+    if clicked {
+        window.with(|dock, _| dock.end_switch());
+    }
     drew
 }

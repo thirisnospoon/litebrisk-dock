@@ -2,6 +2,7 @@
 //! The same executable without the release, in the install folder as `uninstall.exe`, removes
 //! it (ADR 0008).
 //!
+//! `--beside` replaces the files of the installed dock while it runs, without asking (ADR 0014).
 //! `--silent` does either without asking: an install leaves the start at sign-in as it is, an
 //! uninstall keeps the settings.
 
@@ -12,7 +13,7 @@ use std::process::{Command, ExitCode};
 
 use platform::dialog::{self, Dialog};
 use platform::shell::Apartment;
-use product::{EXE, NAME};
+use product::{BESIDE, EXE, NAME};
 use setup::payload::{self, Payload};
 use setup::{Error, UNINSTALLER};
 
@@ -22,6 +23,13 @@ const TEMPORARY: &str = "litebrisk-dock-uninstall-";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == [BESIDE] {
+        return match replace() {
+            Ok(()) => ExitCode::SUCCESS,
+            // The dock that started it says so.
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     let silent = match args.as_slice() {
         [] => false,
         [flag] if flag == SILENT => true,
@@ -47,6 +55,15 @@ fn run(silent: bool) -> setup::Result<()> {
         Some(payload) => install(&exe, &payload, silent),
         None => uninstall(&exe, silent),
     }
+}
+
+fn replace() -> setup::Result<()> {
+    let exe = platform::process::this_executable()?;
+    let payload = payload::find(&exe)
+        .map_err(|error| Error::Payload(error.to_string()))?
+        .ok_or_else(|| Error::Payload("it carries no files".into()))?;
+    let dir = setup::installed().ok_or(Error::NoFolder)?;
+    setup::replace(&exe, &payload, &dir)
 }
 
 fn install(exe: &Path, payload: &Payload, silent: bool) -> setup::Result<()> {

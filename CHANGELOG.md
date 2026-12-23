@@ -5,6 +5,38 @@ All notable changes are listed here. The project follows
 
 ## Unreleased
 
+- The Windows key opens and closes the launchpad while the dock runs. Shortcuts such as Win+E
+  work as before, and Ctrl+Esc opens the Start menu. "Win key opens launchpad" in Dock
+  settings turns this off.
+- Alt+Tab with live pictures: the dock's own window switcher. Tab, the arrows, the wheel or the
+  pointer select, letting go of Alt or a click switches, Q or a middle click closes a window,
+  Esc cancels. Off by default; the switch is in Dock settings. Games and other full-screen
+  programs keep Windows' switcher.
+- The network and the sound have buttons of their own next to the battery: one opens the list
+  of networks, the other has sliders for the volume of the PC and of each program. Quick
+  settings has its own button.
+- Launchpad: a page can have free room at its end; programs from the next page no longer move
+  up to fill it. Drag a program past the last page to start a new one.
+- Launchpad: right-click a program and choose Hide to take it off the grid. The search still
+  finds it, and Unhide brings it back.
+- The recycle bin stands at the end of the dock, behind a thin line. A click opens it, a right
+  click offers to empty it, and Dock settings has a switch that takes it off.
+- The launchpad's icon in the dock is a white grid on blue and violet.
+- The dock goes out of the way of games and other full-screen programs more reliably: also when
+  it is started or restarted during a game, and it returns when you switch to another window.
+- Virtual desktops: opening a program from the launchpad no longer jumps to another desktop. A
+  pinned program that runs on another desktop has a faint dot, and its menu goes to its windows
+  there.
+- The keyboard layout is shown in lighter letters.
+- The battery shows the charge in percent next to a smaller sign (Dock settings has a switch for it), and the notification area
+  keeps its shape when a sign changes.
+- Updates: the dock can look for a newer version once a day and show a sign next to the clock.
+  A click downloads and installs it, and the new dock takes over from the old one without the
+  taskbar coming back. It can also install by itself while nobody uses the PC. Both are off
+  until you turn them on in Dock settings.
+- Fixed: an icon dragged along the dock jumped back to its place while it was still held.
+- The dock appears with its icons at once after sign-in, without parts coming in one by one.
+
 ## 0.1.0 - 2026-12-23
 
 The first release.

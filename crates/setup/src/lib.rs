@@ -11,7 +11,11 @@ use std::time::{Duration, Instant};
 
 use platform::autostart;
 use platform::install::{self as os, UserKey};
-use product::{AUTOSTART_TASK, EXE, NAME};
+use platform::process::SingleInstance;
+use product::{
+    AUTOSTART_TASK, EXE, NAME, OLD, OLDER, PREVIOUS_VERSION, SETUP_LOCK, VERSION,
+    installed_apps_key,
+};
 
 use crate::payload::Payload;
 
@@ -35,6 +39,8 @@ pub enum Error {
     NoFolder,
     #[error("{NAME} is still running. Right-click it, choose Exit, and try again.")]
     Running,
+    #[error("Another setup is replacing the files. Try again in a moment.")]
+    Busy,
     #[error("Cannot start {path}: {source}")]
     Start { path: PathBuf, source: io::Error },
     #[error("Cannot find the Start menu folder: {0}")]
@@ -45,16 +51,10 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// The entry in Windows' list of installed apps, which is also what the setup knows an
-/// install by.
-fn entry() -> String {
-    format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{NAME}")
-}
-
 /// The folder of the current install, if its executable is still there.
 #[must_use]
 pub fn installed() -> Option<PathBuf> {
-    os::read_string(&entry(), "InstallLocation")
+    os::read_string(&installed_apps_key(), "InstallLocation")
         .map(PathBuf::from)
         .filter(|dir| dir.join(EXE).is_file())
 }
@@ -84,12 +84,8 @@ pub fn install(
     dir: &Path,
     at_sign_in: Option<bool>,
 ) -> Result<bool> {
-    if let Some(missing) = FILES
-        .iter()
-        .find(|name| !payload.entries.iter().any(|entry| &entry.name == *name))
-    {
-        return Err(Error::Payload(format!("{missing} is missing")));
-    }
+    check(payload)?;
+    let _alone = SingleInstance::acquire(SETUP_LOCK)?.ok_or(Error::Busy)?;
     // Held until the files are in place, so a dock cannot start from half of them.
     let stopped = running::stop()?;
     fs::create_dir_all(dir).map_err(|source| Error::Write {
@@ -97,8 +93,11 @@ pub fn install(
         source,
     })?;
     unpack(setup_exe, payload, dir)?;
-    let size = payload.size() + payload.head;
-    register(dir, size).map_err(Error::Registry)?;
+    for name in [OLD, OLDER] {
+        // Nothing runs them now; one that cannot be deleted is replaced by the next update.
+        let _ = fs::remove_file(side(dir, EXE, name));
+    }
+    register(dir, payload).map_err(Error::Registry)?;
     let shortcut = shortcut().map_err(Error::StartMenu)?;
     let exe = dir.join(EXE);
     os::create_shortcut(&shortcut, &exe, NAME).map_err(|source| Error::Write {
@@ -114,6 +113,39 @@ pub fn install(
         _ => {}
     }
     Ok(stopped.was_running)
+}
+
+/// Replaces the files of the dock installed in `dir` while it runs. Its program stays next to
+/// the new one, to go back to (ADR 0014).
+pub fn replace(setup_exe: &Path, payload: &Payload, dir: &Path) -> Result<()> {
+    check(payload)?;
+    let _alone = SingleInstance::acquire(SETUP_LOCK)?.ok_or(Error::Busy)?;
+    let before = os::read_string(&installed_apps_key(), VERSION);
+    let (old, older) = (side(dir, EXE, OLD), side(dir, EXE, OLDER));
+    if old.exists() && fs::remove_file(&old).is_err() {
+        // The supervisor still runs from it, after an update in this session.
+        fs::rename(&old, &older).map_err(|source| Error::Write {
+            path: older,
+            source,
+        })?;
+    }
+    unpack(setup_exe, payload, dir)?;
+    register(dir, payload).map_err(Error::Registry)?;
+    if let Some(before) = before {
+        UserKey::create(&installed_apps_key())
+            .and_then(|key| key.set_string(Some(PREVIOUS_VERSION), &before))
+            .map_err(Error::Registry)?;
+    }
+    Ok(())
+}
+
+/// Whether the setup carries everything a release installs.
+fn check(payload: &Payload) -> Result<()> {
+    let has = |name: &str| payload.entries.iter().any(|entry| entry.name == name);
+    match FILES.iter().find(|name| !has(name)) {
+        Some(missing) => Err(Error::Payload(format!("{missing} is missing"))),
+        None => Ok(()),
+    }
 }
 
 fn side(dir: &Path, name: &str, suffix: &str) -> PathBuf {
@@ -154,7 +186,7 @@ fn swap_in(dir: &Path, names: &[&str]) -> Result<()> {
     for (index, name) in names.iter().enumerate() {
         if let Err(source) = swap(dir, name) {
             for done in &names[..index] {
-                let (target, old) = (dir.join(done), side(dir, done, "old"));
+                let (target, old) = (dir.join(done), side(dir, done, OLD));
                 if old.exists() {
                     // Best effort: the failure that is reported is the first one.
                     let _ = fs::rename(&old, &target);
@@ -169,16 +201,16 @@ fn swap_in(dir: &Path, names: &[&str]) -> Result<()> {
             });
         }
     }
-    for name in names {
+    for name in names.iter().filter(|name| **name != EXE) {
         // One still open somewhere stays; the next install replaces it.
-        let _ = fs::remove_file(side(dir, name, "old"));
+        let _ = fs::remove_file(side(dir, name, OLD));
     }
     Ok(())
 }
 
 /// Moves `<name>` aside and `<name>.new` into its place, or leaves `<name>` as it was.
 fn swap(dir: &Path, name: &str) -> io::Result<()> {
-    let (target, old) = (dir.join(name), side(dir, name, "old"));
+    let (target, old) = (dir.join(name), side(dir, name, OLD));
     let had = target.exists();
     if had {
         fs::rename(&target, &old)?;
@@ -193,12 +225,13 @@ fn swap(dir: &Path, name: &str) -> io::Result<()> {
     })
 }
 
-fn register(dir: &Path, size: u64) -> io::Result<()> {
+fn register(dir: &Path, payload: &Payload) -> io::Result<()> {
+    let size = payload.size() + payload.head;
     let uninstaller = dir.join(UNINSTALLER).display().to_string();
-    let key = UserKey::create(&entry())?;
+    let key = UserKey::create(&installed_apps_key())?;
     for (name, value) in [
         ("DisplayName", NAME.to_owned()),
-        ("DisplayVersion", env!("CARGO_PKG_VERSION").to_owned()),
+        (VERSION, env!("CARGO_PKG_VERSION").to_owned()),
         ("Publisher", product::PUBLISHER.to_owned()),
         ("DisplayIcon", dir.join(EXE).display().to_string()),
         ("InstallLocation", dir.display().to_string()),
@@ -236,14 +269,15 @@ pub fn uninstall(dir: &Path) -> Result<()> {
     for name in FILES.iter().chain([&UNINSTALLER]) {
         files.push(dir.join(name));
         files.push(side(dir, name, "new"));
-        files.push(side(dir, name, "old"));
+        files.push(side(dir, name, OLD));
     }
+    files.push(side(dir, EXE, OLDER));
     for path in files {
         delete_file(path)?;
     }
     // Fails when the user put something there, which stays.
     let _ = fs::remove_dir(dir);
-    os::delete_key(&entry()).map_err(Error::Registry)?;
+    os::delete_key(&installed_apps_key()).map_err(Error::Registry)?;
     drop(stopped);
     Ok(())
 }
@@ -271,11 +305,13 @@ fn delete_file(path: PathBuf) -> Result<()> {
 }
 
 /// The files and folders the dock makes in its data folder.
-const DATA: [&str; 5] = [
+const DATA: [&str; 7] = [
     "settings.json",
     "launchpad.json",
     "launchpad.cache",
+    "dock.cache",
     "taskbar.json",
+    "updates",
     "logs",
 ];
 
@@ -355,6 +391,16 @@ mod tests {
         swap_in(&dir.0, &["a", "b"]).unwrap();
         assert_eq!(dir.read("a").as_deref(), Some("new"));
         assert_eq!(dir.names(), ["a", "b"]);
+    }
+
+    #[test]
+    fn the_replaced_program_stays_to_go_back_to() {
+        let dir = Dir::new("keep");
+        dir.write(EXE, "old");
+        dir.write(&format!("{EXE}.new"), "new");
+        swap_in(&dir.0, &[EXE]).unwrap();
+        assert_eq!(dir.read(EXE).as_deref(), Some("new"));
+        assert_eq!(dir.read(&format!("{EXE}.{OLD}")).as_deref(), Some("old"));
     }
 
     #[test]

@@ -1,25 +1,30 @@
 //! Apps with windows on the desktop, as the taskbar sees them (ADR 0005).
 
-use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::{
     DeregisterShellHookWindow, EnumWindows, FindWindowW, GW_OWNER, GWL_EXSTYLE, GetClassNameW,
-    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, PostMessageW, RegisterShellHookWindow, SC_CLOSE, SW_MINIMIZE,
-    SW_RESTORE, SetForegroundWindow, ShowWindowAsync, WM_SYSCOMMAND, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, RegisterShellHookWindow,
+    SC_CLOSE, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindowAsync, WM_SYSCOMMAND,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
 
 use crate::error::Context;
+use crate::geometry::RectPx;
 use crate::handle::OwnedHandle;
 use crate::shell::take_co_string;
 use crate::window::WindowRef;
@@ -57,9 +62,12 @@ pub struct AppWindow {
     pub app_id: Option<String>,
     /// The full path of the window's executable; `None` when its process cannot be opened.
     pub exe: Option<String>,
+    /// On a virtual desktop other than the one shown.
+    pub elsewhere: bool,
 }
 
-/// The windows the taskbar would show, front to back, without this process's own.
+/// The windows the taskbar would show, front to back, without this process's own, and those
+/// it would show on the other virtual desktops. Needs COM on this thread for the latter.
 #[must_use]
 pub fn app_windows() -> Vec<AppWindow> {
     let mut handles: Vec<HWND> = Vec::new();
@@ -68,10 +76,14 @@ pub fn app_windows() -> Vec<AppWindow> {
     let _ = unsafe { EnumWindows(Some(collect), LPARAM((&raw mut handles) as isize)) };
     let own = std::process::id();
     let explorer = system_explorer();
+    let desktops = Desktops::new();
     handles
         .into_iter()
-        .filter(|&hwnd| shows_on_taskbar(hwnd))
         .filter_map(|hwnd| {
+            let elsewhere = cloaked(hwnd);
+            if !has_button(hwnd) || (elsewhere && !desktops.is_elsewhere(hwnd)) {
+                return None;
+            }
             let mut pid = 0;
             // SAFETY: a valid out pointer; a window that has gone returns 0.
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
@@ -91,6 +103,7 @@ pub fn app_windows() -> Vec<AppWindow> {
                 id: WindowId(hwnd.0 as isize),
                 app_id,
                 exe,
+                elsewhere,
             })
         })
         .filter(|w| w.app_id.is_some() || w.exe.is_some())
@@ -129,6 +142,46 @@ pub fn bring_forward_shown(class: &str) -> bool {
     // SAFETY: no arguments.
     let front = unsafe { GetForegroundWindow() };
     front == hwnd
+}
+
+/// Whether `window` is on the virtual desktop shown now.
+#[must_use]
+pub fn is_here(window: WindowId) -> bool {
+    !cloaked(window.hwnd())
+}
+
+#[must_use]
+pub fn is_minimized(window: WindowId) -> bool {
+    // SAFETY: a plain query on a window handle.
+    unsafe { IsIconic(window.hwnd()) }.as_bool()
+}
+
+/// Where `window` is seen, in screen pixels: without the invisible borders it is resized by.
+#[must_use]
+pub fn bounds(window: WindowId) -> Option<RectPx> {
+    let mut rect = RECT::default();
+    // SAFETY: `rect` is writable and of the size this attribute returns; a window that has gone
+    // makes the call fail.
+    unsafe {
+        DwmGetWindowAttribute(
+            window.hwnd(),
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut rect).cast(),
+            size_of::<RECT>() as u32,
+        )
+    }
+    .ok()?;
+    Some(rect.into())
+}
+
+/// Gives the focus to the desktop, as when its last window closes. Left to itself Windows
+/// passes the focus of a window that goes away to the next one in the stack, even on another
+/// virtual desktop, and switches there.
+pub fn focus_desktop() {
+    // SAFETY: no arguments.
+    let desktop = unsafe { GetShellWindow() };
+    // SAFETY: a plain call; without a shell the handle is null and nothing happens.
+    let _ = unsafe { SetForegroundWindow(desktop) };
 }
 
 /// Brings `window` to the front, restoring it if it is minimized. Works only while this
@@ -177,8 +230,9 @@ pub fn minimize(window: WindowId) {
     let _ = unsafe { ShowWindowAsync(window.hwnd(), SW_MINIMIZE) };
 }
 
-unsafe extern "system" fn collect(hwnd: HWND, handles: LPARAM) -> BOOL {
-    // SAFETY: `handles` is the pointer `app_windows` passed, valid for the whole enumeration,
+/// Adds each window `EnumWindows` finds to the `Vec<HWND>` its parameter points to.
+pub(crate) unsafe extern "system" fn collect(hwnd: HWND, handles: LPARAM) -> BOOL {
+    // SAFETY: `handles` is the pointer the caller passed, valid for the whole enumeration,
     // and nothing else touches the vector meanwhile.
     let handles = unsafe { &mut *(handles.0 as *mut Vec<HWND>) };
     handles.push(hwnd);
@@ -186,11 +240,16 @@ unsafe extern "system" fn collect(hwnd: HWND, handles: LPARAM) -> BOOL {
 }
 
 /// The taskbar's rules for which windows get a button (ADR 0005, "Which windows count").
-fn shows_on_taskbar(hwnd: HWND) -> bool {
+pub(crate) fn shows_on_taskbar(hwnd: HWND) -> bool {
+    has_button(hwnd) && !cloaked(hwnd)
+}
+
+/// The same rules without asking whether the window is on the virtual desktop shown.
+fn has_button(hwnd: HWND) -> bool {
     // SAFETY: plain queries on a window handle; they read the window's own data without
     // sending it messages, and return defaults for a window that has gone.
     let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
-    if !visible || cloaked(hwnd) || is_desktop(hwnd) {
+    if !visible || is_desktop(hwnd) {
         return false;
     }
     // SAFETY: as above.
@@ -201,6 +260,25 @@ fn shows_on_taskbar(hwnd: HWND) -> bool {
     // SAFETY: as above.
     let owner = unsafe { GetWindow(hwnd, GW_OWNER) };
     owner.is_err() && ex_style & WS_EX_TOOLWINDOW.0 == 0 && ex_style & WS_EX_NOACTIVATE.0 == 0
+}
+
+/// Which virtual desktop a window is on. Without the shell's object no window is elsewhere.
+struct Desktops(Option<IVirtualDesktopManager>);
+
+impl Desktops {
+    fn new() -> Self {
+        // SAFETY: a documented in-process class with this interface; fails without COM.
+        Self(unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_INPROC_SERVER) }.ok())
+    }
+
+    /// Store apps keep windows hidden like those of other desktops while suspended; they are
+    /// on this one.
+    fn is_elsewhere(&self, hwnd: HWND) -> bool {
+        self.0.as_ref().is_some_and(|manager| {
+            // SAFETY: a live interface and a plain handle; a window that has gone fails.
+            unsafe { manager.IsWindowOnCurrentVirtualDesktop(hwnd) }.is_ok_and(|on| !on.as_bool())
+        })
+    }
 }
 
 fn cloaked(hwnd: HWND) -> bool {
@@ -218,7 +296,15 @@ fn cloaked(hwnd: HWND) -> bool {
         && cloaked != 0
 }
 
-fn is_desktop(hwnd: HWND) -> bool {
+/// Whether `hwnd` belongs to this process.
+pub(crate) fn is_own(hwnd: HWND) -> bool {
+    let mut pid = 0;
+    // SAFETY: a valid out pointer; a window that has gone leaves it 0.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid == std::process::id()
+}
+
+pub(crate) fn is_desktop(hwnd: HWND) -> bool {
     let mut class = [0u16; 32];
     // SAFETY: the buffer and its length match; the class name is the window's own data.
     let len = unsafe { GetClassNameW(hwnd, &mut class) };

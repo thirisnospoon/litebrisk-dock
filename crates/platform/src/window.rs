@@ -24,24 +24,26 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    ENDSESSION_CLOSEAPP, FindWindowW, GWL_EXSTYLE, GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW,
-    GetWindowRect, HSHELL_WINDOWACTIVATED, HSHELL_WINDOWCREATED, HSHELL_WINDOWDESTROYED,
-    HSHELL_WINDOWREPLACED, HWND_TOPMOST, IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW,
-    MA_NOACTIVATE, PostMessageW, RegisterClassExW, RegisterWindowMessageW, SPI_SETWORKAREA,
-    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, WA_CLICKACTIVE,
-    WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_INPUT, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE,
-    WM_NCDESTROY, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    ENDSESSION_CLOSEAPP, FindWindowExW, FindWindowW, GWL_EXSTYLE, GWLP_USERDATA, GetCursorPos,
+    GetWindowLongPtrW, GetWindowRect, HSHELL_WINDOWACTIVATED, HSHELL_WINDOWCREATED,
+    HSHELL_WINDOWDESTROYED, HSHELL_WINDOWREPLACED, HWND_TOPMOST, IDC_ARROW, IsWindowVisible,
+    KillTimer, LoadCursorW, MA_NOACTIVATE, PostMessageW, RegisterClassExW, RegisterWindowMessageW,
+    SMTO_ABORTIFHUNG, SPI_SETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SendMessageTimeoutW, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WA_CLICKACTIVE, WA_INACTIVE, WINDOW_EX_STYLE,
+    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_ENDSESSION, WM_INPUT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY,
+    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::appbar::AppBarNotice;
 use crate::apps::WindowId;
 use crate::error::Context;
+use crate::input::{self, KeyUse};
 use crate::{Error, PointPx, RectPx, Result};
 
 /// Sent after TrackMouseEvent when the pointer leaves. Defined here because the `windows`
@@ -55,6 +57,13 @@ const HSHELL_FLASH: u32 = 0x8006;
 pub(crate) const WM_APPBAR: u32 = WM_APP + 1;
 /// Posted by the taskbar watch when Explorer shows a taskbar window (see `taskbar`).
 pub(crate) const WM_TASKBAR_SHOWN: u32 = WM_APP + 2;
+/// Sent by the shell when the recycle bin changed (see `recycle_bin`).
+pub(crate) const WM_RECYCLE_BIN: u32 = WM_APP + 3;
+/// Sent by [`ask`]. Versions of a program ask each other, so the number stays.
+const WM_ASKED: u32 = WM_APP + 4;
+
+/// How long [`ask`] waits for an answer.
+const ASK_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -71,6 +80,8 @@ pub enum Event {
     PointerLeave,
     ButtonDown(Button, PointPx),
     ButtonUp(Button, PointPx),
+    /// The middle button was let go.
+    MiddleClick(PointPx),
     /// The window's monitor changed its scale, or the window moved to another monitor.
     DpiChanged,
     /// Monitors were added, removed or changed resolution.
@@ -88,8 +99,8 @@ pub enum Event {
     /// under the same condition.
     WindowFlashed(WindowId),
     /// A key went down or up in any program, while an
-    /// [`input::KeyWatch`](crate::input::KeyWatch) is alive. Which key is never read.
-    KeyboardUsed,
+    /// [`input::KeyWatch`](crate::input::KeyWatch) is alive.
+    KeyboardUsed(KeyUse),
     AppBar(AppBarNotice),
     /// Another thread called [`Waker::wake`].
     Wake,
@@ -108,6 +119,8 @@ pub enum Event {
     ClockChanged,
     /// The battery's charge, the power source or battery saver changed, or the PC woke.
     PowerChanged,
+    /// Something was put into the recycle bin or taken out.
+    RecycleBinChanged,
     /// The window became the active window. `clicked` when a click on it did that;
     /// `previous` is the window that was in front, if known. After a click it is the one in
     /// front when the click began, and `None` when no window was: as while one of Windows'
@@ -125,6 +138,9 @@ pub enum Event {
     /// The wheel turned over the active window: 120 is one notch, more is down or right.
     /// Touchpads send many small turns.
     Wheel(i32),
+    /// A process asked for something with [`ask`]: what, in the program's own numbers. Any
+    /// program can send it.
+    Asked(usize),
     /// The window lost the mouse capture it took with [`WindowRef::capture`], to another
     /// window or by [`WindowRef::release_capture`].
     CaptureLost,
@@ -484,6 +500,12 @@ impl WindowRef {
 pub struct Waker(isize);
 
 impl Waker {
+    /// Wakes nothing.
+    #[cfg(test)]
+    pub(crate) fn idle() -> Self {
+        Self(0)
+    }
+
     /// Posts [`Event::Wake`] to the window. False if the window is gone.
     pub fn wake(&self) -> bool {
         // SAFETY: PostMessageW accepts any window handle from any thread and fails cleanly for
@@ -552,6 +574,7 @@ unsafe extern "system" fn window_proc<H: Handler>(
         WM_LBUTTONUP => Some(Event::ButtonUp(Button::Left, point_from(lparam))),
         WM_RBUTTONDOWN => Some(Event::ButtonDown(Button::Right, point_from(lparam))),
         WM_RBUTTONUP => Some(Event::ButtonUp(Button::Right, point_from(lparam))),
+        WM_MBUTTONUP => Some(Event::MiddleClick(point_from(lparam))),
         WM_MOUSEACTIVATE => {
             state.before_click.set(crate::apps::foreground());
             // The style is read each time: `WindowRef::set_activatable` changes it.
@@ -593,8 +616,8 @@ unsafe extern "system" fn window_proc<H: Handler>(
             }
         }
         WM_KEYDOWN => Some(Event::Key(wparam.0 as u16)),
-        // `lparam` leads to the key and is left unread; DefWindowProc below frees it.
-        WM_INPUT => Some(Event::KeyboardUsed),
+        // DefWindowProc below frees what `lparam` leads to.
+        WM_INPUT => input::key_use(lparam).map(Event::KeyboardUsed),
         WM_CHAR => typed(&state.high_surrogate, wparam.0 as u16).map(Event::Text),
         // The turn is the high word, signed; up is positive for one wheel, right for the other.
         WM_MOUSEWHEEL => Some(Event::Wheel(-i32::from((wparam.0 >> 16) as u16 as i16))),
@@ -602,7 +625,12 @@ unsafe extern "system" fn window_proc<H: Handler>(
         WM_CAPTURECHANGED => Some(Event::CaptureLost),
         WM_APPBAR => AppBarNotice::from_message(wparam, lparam).map(Event::AppBar),
         WM_TASKBAR_SHOWN => Some(Event::TaskbarShown),
+        WM_RECYCLE_BIN => Some(Event::RecycleBinChanged),
         WM_WAKE => Some(Event::Wake),
+        WM_ASKED => {
+            deliver(state, window, Event::Asked(wparam.0));
+            return LRESULT(1);
+        }
         WM_QUERYENDSESSION => {
             deliver(state, window, Event::SessionEnding);
             return LRESULT(1);
@@ -686,6 +714,39 @@ pub fn request_close(class: &str) -> bool {
     // SAFETY: posting a message without pointers to a window just found; one that has gone
     // since makes the call fail.
     unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
+}
+
+/// Has the top-level window of `class` handle [`Event::Asked`] with `what`, and waits until it
+/// has. `asking`, a window of the same class perhaps, is not asked. `false` if there is no such
+/// window or it does not answer.
+pub fn ask(class: &str, what: usize, asking: Option<WindowRef>) -> bool {
+    let class = HSTRING::from(class);
+    // SAFETY: the class string outlives the call; no window name is matched.
+    let find = |after| unsafe { FindWindowExW(None, after, &class, PCWSTR::null()) }.ok();
+    let Some(found) = find(None).and_then(|first| {
+        if asking.is_some_and(|asking| asking.hwnd == first) {
+            find(Some(first))
+        } else {
+            Some(first)
+        }
+    }) else {
+        return false;
+    };
+    let mut answer = 0;
+    // SAFETY: a message without pointers to a window just found; the wait is bounded and
+    // `answer` is a valid out pointer.
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            found,
+            WM_ASKED,
+            WPARAM(what),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            ASK_TIMEOUT.as_millis() as u32,
+            Some(&mut answer),
+        )
+    };
+    sent.0 != 0 && answer == 1
 }
 
 /// The pointer's position on the screen.

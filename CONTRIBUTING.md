@@ -21,6 +21,9 @@ cargo xtask budget --build
   ([docs/architecture.md](docs/architecture.md)).
 - `cargo xtask notices` regenerates `THIRD-PARTY-NOTICES.txt`; run it after changing
   dependencies and commit the result.
+- `cargo xtask update-key FILE` makes the key that signs updates, and `cargo xtask dist --key
+  FILE` signs the setup with it ([ADR 0014](docs/adr/0014-updates.md)). Only a maintainer needs
+  these.
 - `cargo xtask budget` measures the release build against [docs/budget.md](docs/budget.md).
   It hides the taskbar while the dock runs and gives it back after. A change that goes over
   a limit needs a reason in the pull request.

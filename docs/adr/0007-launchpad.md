@@ -36,6 +36,15 @@ no wakeups.
   store, and folders for programs of any kind, such as Accessories, are left out of this.
 - All these rules only place what is new. What the user moved stays where it is, a folder can
   be renamed, and a right click on a program moves it to Tools or out of it.
+- **Hidden programs**: the same menu hides a program. It leaves the grid and its folder, keeps
+  its place in both, and is still found by the search, where the menu has "Unhide". Only the
+  user hides; nothing is hidden by a rule.
+- **Pages** can have free room at the end. The first drag makes the pages the user sees fixed:
+  from then on a tile that leaves a page leaves room on it, and nothing comes from the next
+  page to fill it. Into a full page a tile pushes the last one to the beginning of the next.
+  While a tile is dragged there is an empty page at the end, which stays if the tile is dropped
+  there; a page left empty goes. On a screen that shows fewer tiles the rest of a page moves
+  on, without changing what is stored until something is dragged there.
 - **Icons** are loaded by a helper process, the visible page first, then the pages beside it.
   The helper is the same executable with `--icons`, started when an icon is missing from the
   cache or old, and ended with the window. The shell keeps about 33 MB of its own in a process
@@ -54,7 +63,9 @@ no wakeups.
   shell thread and stretched by the compositor. It hides the windows behind, so names read
   over anything, and costs a quarter of a megabyte.
 - **Order and folders** are the launchpad's own, in `launchpad.json` in the data folder: a
-  list of programs, by their app list id, and folders with a name and programs. The dock's
+  list of programs, by their app list id, and folders with a name and programs, the places in
+  the list where a page begins, and the hidden programs. The last two are fields of their own,
+  so version 0.1.0 reads the file and ignores them. The dock's
   pins and the Start menu are neither read for it nor changed. A program not in the file goes
   to the end. One in the file but not installed is not shown and keeps its place, since Store
   programs disappear from the list while they update. The file is written with the same

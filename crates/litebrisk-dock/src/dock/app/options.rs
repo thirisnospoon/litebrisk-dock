@@ -56,7 +56,13 @@ impl Dock {
             Control::MagnifiedSize => look.magnified_size,
             Control::BottomMargin => look.bottom_margin,
             Control::Magnification => u32::from(look.magnification),
+            Control::BatteryPercent => u32::from(self.settings.battery_percent),
+            Control::RecycleBin => u32::from(self.settings.recycle_bin),
+            Control::WindowsKey => u32::from(self.settings.windows_key),
+            Control::AltTab => u32::from(self.settings.alt_tab),
             Control::Autostart => u32::from(self.autostart.on == Some(true)),
+            Control::CheckUpdates => u32::from(self.settings.check_updates),
+            Control::IdleUpdates => u32::from(self.settings.idle_updates),
             Control::Back => 0,
         }
     }
@@ -76,6 +82,7 @@ impl Dock {
         match control {
             Control::MagnifiedSize => self.look().magnification,
             Control::Autostart => self.autostart.on.is_some(),
+            Control::IdleUpdates => self.settings.check_updates,
             _ => true,
         }
     }
@@ -145,6 +152,19 @@ impl Dock {
         let on = self.look().magnification;
         self.set_option(Control::Magnification, u32::from(!on));
         self.commit_options(window);
+    }
+
+    pub(super) fn toggle_battery_percent(&mut self, window: WindowRef) {
+        self.settings.battery_percent = !self.settings.battery_percent;
+        self.save_settings();
+        self.relayout(window);
+    }
+
+    pub(super) fn toggle_windows_key(&mut self, window: WindowRef) {
+        self.settings.windows_key = !self.settings.windows_key;
+        self.save_settings();
+        self.watch_keys(window);
+        self.show_panel();
     }
 
     pub(super) fn toggle_autostart(&mut self) {
@@ -219,7 +239,14 @@ impl Dock {
             Control::Magnification => self.settings.set_magnification(&monitor, value != 0),
             Control::MagnifiedSize => self.settings.set_magnified_size(value),
             Control::BottomMargin => self.settings.set_bottom_margin(value),
-            Control::Back | Control::Autostart => {}
+            Control::Back
+            | Control::RecycleBin
+            | Control::BatteryPercent
+            | Control::WindowsKey
+            | Control::AltTab
+            | Control::Autostart
+            | Control::CheckUpdates
+            | Control::IdleUpdates => {}
         }
     }
 

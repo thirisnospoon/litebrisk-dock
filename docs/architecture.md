@@ -6,6 +6,7 @@
 litebrisk-dock.exe                 supervisor: single-instance lock, job object, restarts
   └─ litebrisk-dock.exe --dock     the dock: window, scene, taskbar control
        └─ litebrisk-dock.exe --icons   loads the launchpad's icons, then ends
+  └─ litebrisk-dock.exe --dock --beside   after an update, for a moment: the dock taking over
 ```
 
 The supervisor waits on the dock's process handle and does nothing else (ADR 0003). The dock
@@ -19,9 +20,11 @@ taskbar back from the journal and exits.
 | UI | window messages, layout, composition commits, activating windows on a click | input, shell, shell hook and appbar notifications, a posted result, the compositor clock while animating |
 | shell | loads icons, launches apps, reads what pins name, lists the desktop's windows, draws tray icons, saves settings, asks Task Scheduler about the start at sign-in, reads the sound, the network and the power mode | a request from the UI thread |
 | tray | the notification area's `Shell_TrayWnd` window: receives programs' tray icon messages, forwards them to Explorer, keeps its place first in z-order | a program's tray icon message, a reorder of top-level windows, a claim from the UI thread |
+| update | asks GitHub for the latest release, downloads and starts the setup (ADR 0014); exists only while it does so | nothing: it runs once and ends |
+| switch keys | hears Alt+Tab for the dock's switcher (ADR 0013); exists only while that is turned on and no program fills the screen | every key pressed or let go |
 
 The UI thread never waits on the shell, the disk or the tray thread. While nothing moves it
-blocks in `WaitMessage`. The threads are named (`ui`, `shell`, `tray`); every other thread
+blocks in `WaitMessage`. The threads are named (`ui`, `shell`, `tray`, `switch keys`, `update`); every other thread
 in the process is Windows' own (the thread pool, COM, the software rasterizer), and
 `cargo xtask budget` counts them apart.
 
@@ -93,15 +96,25 @@ or a scale changes.
 | `domain` | the magnification layout, springs and their clock, the hop of an icon, the restart policy, matching windows to items, the launchpad's order and search | nothing |
 | `platform` | every Windows API call and every `unsafe` | `domain` |
 | `store` | the data folder, settings, the launchpad's order, the taskbar journal, the log | `domain` |
-| `litebrisk-dock` | the executable: supervisor, dock wiring | `domain`, `platform`, `product`, `store` |
+| `update` | newer versions: the check, the signature, the download, going back (ADR 0014) | `platform`, `product` |
+| `litebrisk-dock` | the executable: supervisor, dock wiring | `domain`, `platform`, `product`, `store`, `update` |
 | `product` | the product's names, shared by the app and its setup | nothing |
 | `setup` | the installer and uninstaller (ADR 0008) | `platform`, `product` |
-| `xtask` | `cargo xtask budget`, `dist`, `layers`, `notices` | `platform`, `product`, `setup` |
+| `xtask` | `cargo xtask budget`, `dist`, `layers`, `notices`, `update-key` | `platform`, `product`, `setup`, `update` |
 
 `build/resources.rs` embeds the manifest, the icon and the version info in both executables.
 
 `cargo xtask layers` checks the column on the right. Only `platform` may use the `windows`
 crate; only `platform` may contain `unsafe`.
+
+## Updates
+
+With `check_updates` on, the dock asks GitHub for the latest release a minute after its start
+and then once a day. An update is installed next to the running dock: the setup renames the
+files, the supervisor starts the new dock hidden, and the two hand over the tray icons, the
+picture and the screen edge in turn. The previous executable stays until the new one has run
+for a minute; if it does not, the supervisor puts the old one back. ADR 0014 has the protocol,
+the signature and the failure modes.
 
 ## A frame
 

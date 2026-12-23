@@ -20,15 +20,31 @@ This page lists what works today.
 - The first icon opens the launchpad: every installed program on the whole screen, in an
   order of its own. Start typing to search. Drag icons to arrange them, one onto another to
   make a folder. Parts of Windows, settings and installers start in a folder named Tools;
-  right click a program to move it there or out of it. Esc, or a click between the icons,
+  right click a program to move it there or out of it, or to hide it: the search still finds a
+  hidden one. A page can be left partly empty, and a program dragged past the last page starts
+  a new one. Esc, or a click between the icons,
   closes it.
+- The last icon, behind a thin line, is the recycle bin, shown full or empty. Right click it
+  to empty it; Windows asks first. Dock settings can take it off.
+- The Windows key opens and closes the launchpad while the dock runs. Win+E, Win+L and the
+  other shortcuts work as before, and Ctrl+Esc opens the Start menu. Dock settings has a
+  switch that gives the key back to the Start menu.
+- Alt+Tab with live pictures, once turned on in Dock settings: the open windows of this virtual
+  desktop on one panel, the last used first, minimized ones at the end. Tab, Shift+Tab, the
+  arrows, the wheel or the pointer select; letting go of Alt or a click switches. Q or a middle
+  click closes a window, Esc cancels. Full-screen programs and windows run as administrator keep
+  Windows' switcher.
 - While the dock runs, the Windows taskbar is hidden and the bottom of the screen is the
   dock's: maximized windows end above it. Exit gives the taskbar back as it was, auto-hide
   setting included.
 - At the right end of the screen is the dock's notification area: the tray icons of other
   programs, the keyboard layout, the network and the sound, the battery, and the clock, which
-  opens notifications and the calendar. Click the network and the sound for quick settings,
-  or turn the wheel over them to change the volume. Click the battery to switch the power
-  mode. As on the taskbar, tray icons start hidden under the arrow; drag one next to
+  opens notifications and the calendar. Click the network for the list of networks, the sound
+  for the volume of the PC and of each program, or turn the wheel over it. Click the
+  battery to switch the power mode, and the sliders for Windows' quick settings. As on the taskbar, tray icons start hidden under the arrow; drag one next to
   the clock to keep it shown, or back under the arrow to hide it. Windows keeps every icon
   as well, so nothing is lost when the dock exits.
+- Updates, once "Check for updates" is turned on in Dock settings: a sign next to the clock
+  when a newer version is out. Click it to install it; the new dock takes the place of the old
+  one without the taskbar coming back in between. "Install updates when idle" does it by itself
+  while nobody uses the PC. If the new version does not start, the previous one comes back.

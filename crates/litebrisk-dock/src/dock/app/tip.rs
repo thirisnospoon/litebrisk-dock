@@ -271,7 +271,16 @@ impl Dock {
                 let text = match self.part_at(hit) {
                     Some(Part::Arrow) => "Show hidden icons".to_owned(),
                     Some(Part::Language) => self.language_name().unwrap_or_default(),
-                    Some(Part::QuickSettings) => self.notifications.status.describe().join("\n"),
+                    Some(Part::Network) => {
+                        let status = &self.notifications.status;
+                        status.describe_network().unwrap_or_default()
+                    }
+                    Some(Part::Sound) => {
+                        let status = &self.notifications.status;
+                        status.describe_sound().unwrap_or_default()
+                    }
+                    Some(Part::Update) => self.describe_update().unwrap_or_default(),
+                    Some(Part::QuickSettings) => "Quick settings".to_owned(),
                     Some(Part::Battery) => self.describe_battery().unwrap_or_default(),
                     Some(Part::Clock) => platform::clock::long_date(),
                     Some(Part::Tray(_)) | None => self.tray_tip(hit).unwrap_or_default().to_owned(),

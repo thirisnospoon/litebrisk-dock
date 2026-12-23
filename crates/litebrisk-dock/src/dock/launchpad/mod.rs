@@ -115,7 +115,10 @@ impl Launchpad {
         let Some((drew, requests, closed)) = self.window.as_ref().and_then(|window| {
             window.with(|view, window| {
                 let drew = view.frame(window);
-                let closed = view.is_closed().then(|| view.take_library());
+                let closed = view.is_closed().then(|| {
+                    view.pass_focus(window);
+                    view.take_library()
+                });
                 (drew, view.take_requests(), closed)
             })
         }) else {

@@ -81,9 +81,8 @@ impl Library {
     pub(super) fn all_icons(&self, sizes: IconSizes) -> Vec<Key> {
         let programs = self.programs.as_deref().unwrap_or_default();
         let small = self
-            .cells(sizes)
-            .0
-            .into_iter()
+            .shown(sizes)
+            .into_values()
             .filter(|cell| matches!(cell.id, CellId::Folder(_)))
             .flat_map(|cell| cell.icons);
         programs
@@ -200,33 +199,88 @@ impl Library {
         }
     }
 
+    /// Takes an order made from this one while a tile is dragged; programs listed since then
+    /// get their places.
+    pub(super) fn rearrange(&mut self, order: Order) {
+        self.order = Some(order);
+        self.complete();
+    }
+
     fn program(&self, id: &str) -> Option<&Program> {
         let at = *self.places.get(&id.to_lowercase())?;
         self.programs.as_ref()?.get(at)
     }
 
-    /// The tiles of the grid and the place of each in the order: entries with nothing
-    /// installed are not shown.
-    pub(super) fn cells(&self, sizes: IconSizes) -> (Vec<Cell>, Vec<usize>) {
+    /// The program, when it is installed and the user has not hidden it.
+    fn visible(&self, id: &str) -> Option<&Program> {
+        let hidden = self.order.as_ref().is_some_and(|order| order.is_hidden(id));
+        self.program(id).filter(|_| !hidden)
+    }
+
+    /// The tiles by their place in the order: entries with nothing to show have none.
+    fn shown(&self, sizes: IconSizes) -> HashMap<usize, Cell> {
         let entries = self.order.as_ref().map_or(&[][..], Order::entries);
         entries
             .iter()
             .enumerate()
             .filter_map(|(at, entry)| {
                 let cell = match entry {
-                    Entry::App(id) => app_cell(self.program(id)?, sizes),
+                    Entry::App(id) => app_cell(self.visible(id)?, sizes),
                     Entry::Folder(folder) => self.folder_cell(folder, sizes)?,
+                    Entry::PageBreak => return None,
                 };
-                Some((cell, at))
+                Some((at, cell))
             })
-            .unzip()
+            .collect()
+    }
+
+    /// The tiles of the grid, page after page, and the place of each in the order. A page that
+    /// is not full ends in blanks, which have none. While a tile is dragged, `all` shows empty
+    /// pages too, and blanks on the last one.
+    pub(super) fn cells(
+        &self,
+        sizes: IconSizes,
+        per_page: usize,
+        all: bool,
+    ) -> (Vec<Cell>, Vec<Option<usize>>) {
+        let Some(order) = &self.order else {
+            return Default::default();
+        };
+        let mut shown = self.shown(sizes);
+        let mut pages = order.pages(per_page, |at| shown.contains_key(&at));
+        if !all {
+            pages.retain(|page| !page.is_empty());
+        }
+        let last = pages.len().saturating_sub(1);
+        let (mut cells, mut places) = (Vec::new(), Vec::new());
+        for (number, page) in pages.into_iter().enumerate() {
+            for at in page {
+                cells.extend(shown.remove(&at));
+                places.push(Some(at));
+            }
+            while (all || number < last) && cells.len() < (number + 1) * per_page {
+                cells.push(Cell::blank(cells.len()));
+                places.push(None);
+            }
+        }
+        (cells, places)
+    }
+
+    /// Makes the pages as they show now the user's own, so moving a tile changes no other page
+    /// than it has to.
+    pub(super) fn keep_pages(&mut self, sizes: IconSizes, per_page: usize) {
+        let shown = self.shown(sizes);
+        if let Some(order) = &mut self.order {
+            let pages = order.pages(per_page, |at| shown.contains_key(&at));
+            order.keep_pages(&pages);
+        }
     }
 
     fn folder_cell(&self, folder: &Folder, sizes: IconSizes) -> Option<Cell> {
         let installed: Vec<&Program> = folder
             .apps
             .iter()
-            .filter_map(|id| self.program(id))
+            .filter_map(|id| self.visible(id))
             .collect();
         let first = installed.first()?;
         let size = if installed.len() <= look::FEW_ICONS {
@@ -257,7 +311,7 @@ impl Library {
             .map_or(&[][..], |folder| &folder.apps)
             .iter()
             .enumerate()
-            .filter_map(|(at, id)| Some((app_cell(self.program(id)?, sizes), at)))
+            .filter_map(|(at, id)| Some((app_cell(self.visible(id)?, sizes), at)))
             .unzip()
     }
 
@@ -340,13 +394,41 @@ mod tests {
             ],
             &["A", "B"],
         );
-        let (cells, places) = library.cells(SIZES);
-        assert_eq!(places, [2, 3]);
+        let (cells, places) = library.cells(SIZES, 10, false);
+        assert_eq!(places, [Some(2), Some(3)]);
         assert_eq!(cells[0].label, UNNAMED);
         assert_eq!(cells[0].icons, [("id.B".to_owned(), 24)]);
         assert_eq!(cells[1].id, CellId::App("id.A".into()));
         assert_eq!(library.folder_cells(2, SIZES).1, [1]);
         assert_eq!(library.order.as_ref().unwrap().entries().len(), 4);
+    }
+
+    #[test]
+    fn a_page_with_room_ends_in_blanks() {
+        let mut library = library(
+            vec![
+                Entry::App("id.A".into()),
+                Entry::PageBreak,
+                Entry::App("id.B".into()),
+            ],
+            &["A", "B"],
+        );
+        let (cells, places) = library.cells(SIZES, 3, false);
+        assert_eq!(places, [Some(0), None, None, Some(2)]);
+        assert!(cells[1].is_blank() && cells[1].id != cells[2].id);
+        library.order.as_mut().unwrap().add_page();
+        assert_eq!(library.cells(SIZES, 3, false).1, places);
+        assert_eq!(library.cells(SIZES, 3, true).1.len(), 9);
+    }
+
+    #[test]
+    fn a_hidden_program_is_found_only_by_the_search() {
+        let mut library = library(vec![folder("F", &["id.A", "id.B"])], &["A", "B"]);
+        library.order.as_mut().unwrap().set_hidden("id.A", true);
+        assert_eq!(library.folder_cells(0, SIZES).1, [1]);
+        library.order.as_mut().unwrap().set_hidden("id.B", true);
+        assert!(library.cells(SIZES, 10, false).0.is_empty());
+        assert_eq!(library.found("a", SIZES).len(), 1);
     }
 
     #[test]
@@ -389,7 +471,7 @@ mod tests {
         new.add_cache(cache, SIZES);
         new.set_order(Order::default(), true);
         assert!(!new.news && new.is_ready());
-        assert_eq!(new.cells(SIZES).0.len(), 2);
+        assert_eq!(new.cells(SIZES, 10, false).0.len(), 2);
         assert_eq!(new.icons.len(), 2, "not one of another size");
         let first = &new.icons[&("id.A".to_owned(), 64)];
         assert_eq!(first.pixels, picture(2));

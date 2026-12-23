@@ -17,12 +17,13 @@ use platform::network::{self, Network, NetworkWatch};
 use platform::power::{self, PowerMode};
 use platform::shell::{self, Apartment, Pixels};
 use platform::signal::Signal;
-use platform::sound::{Sound, Volume};
+use platform::sound::{Sound, Source, SourceVolume, Volume};
 use platform::tray::{IconImage, IconKey};
 use platform::window::Waker;
 use store::Settings;
 use store::cache::Cache;
 
+use super::menu::Channel;
 use crate::product::AUTOSTART_TASK;
 
 /// The most apps whose shell names are remembered between listings.
@@ -81,6 +82,16 @@ pub(crate) enum Job {
         signal: Signal,
         change: Option<SoundChange>,
     },
+    /// Sets a level of the mixer to so many percent. The answer tells that it is done.
+    Level {
+        signal: Signal,
+        channel: Channel,
+        percent: u8,
+    },
+    /// Reads the volume of each program with sound.
+    Mixer {
+        signal: Signal,
+    },
     /// Reads the network. The first one also starts raising the signal when it changes.
     Network {
         signal: Signal,
@@ -104,6 +115,8 @@ pub(crate) enum SoundChange {
 pub(crate) struct Running {
     pub(crate) window: WindowId,
     pub(crate) key: AppKey,
+    /// On another virtual desktop.
+    pub(crate) elsewhere: bool,
     /// The shell name that shows the app's icon and pins it; `None` when it has none.
     pub(crate) name: Option<String>,
 }
@@ -136,6 +149,9 @@ pub(crate) enum Done {
     },
     /// The volume; `None` without an output device.
     Sound(platform::Result<Option<Volume>>),
+    Level(platform::Result<()>),
+    /// Each with its name.
+    Mixer(platform::Result<Vec<(String, SourceVolume)>>),
     /// The network; `None` when the PC is on none.
     Network(platform::Result<Option<Network>>),
     PowerMode {
@@ -253,6 +269,12 @@ fn run(job: Job, kept: &mut Kept) -> Done {
             result: start_at_sign_in(turn),
         },
         Job::Sound { signal, change } => Done::Sound(kept.sound(signal, change)),
+        Job::Level {
+            signal,
+            channel,
+            percent,
+        } => Done::Level(kept.set_level(signal, &channel, f32::from(percent) / 100.0)),
+        Job::Mixer { signal } => Done::Mixer(kept.mixer(signal)),
         Job::Network { signal } => Done::Network(kept.network(signal)),
         Job::PowerMode { plugged_in, set } => Done::PowerMode {
             plugged_in,
@@ -268,6 +290,7 @@ fn run(job: Job, kept: &mut Kept) -> Done {
                     let key = AppKey::new(window.app_id.as_deref(), window.exe.as_deref());
                     Running {
                         window: window.id,
+                        elsewhere: window.elsewhere,
                         name: kept.names.get(&key, &window),
                         key,
                     }
@@ -311,6 +334,8 @@ fn fail(job: Job, error: &platform::Error) -> Done {
         },
         Job::Windows => Done::Windows(Vec::new()),
         Job::Sound { .. } => Done::Sound(Err(error.clone())),
+        Job::Level { .. } => Done::Level(Err(error.clone())),
+        Job::Mixer { .. } => Done::Mixer(Err(error.clone())),
         Job::Network { .. } => Done::Network(Err(error.clone())),
         Job::PowerMode { plugged_in, set } => Done::PowerMode {
             plugged_in,
@@ -358,6 +383,8 @@ fn tray_icon(generation: u64, key: IconKey, image: Arc<IconImage>, size: u32) ->
 struct Kept {
     names: Names,
     sound: Option<Sound>,
+    /// Names of programs with sound, by path.
+    programs: HashMap<String, String>,
     network: Option<NetworkWatch>,
 }
 
@@ -367,16 +394,55 @@ impl Kept {
         signal: Signal,
         change: Option<SoundChange>,
     ) -> platform::Result<Option<Volume>> {
-        let sound = match &mut self.sound {
-            Some(sound) => sound,
-            none => none.insert(Sound::new(signal)?),
-        };
+        let sound = self.output(signal)?;
         match change {
             Some(SoundChange::Volume(by)) => sound.change(by)?,
             Some(SoundChange::Muted(muted)) => sound.set_muted(muted)?,
             None => {}
         }
         Ok(sound.read())
+    }
+
+    fn output(&mut self, signal: Signal) -> platform::Result<&mut Sound> {
+        Ok(match &mut self.sound {
+            Some(sound) => sound,
+            none => none.insert(Sound::new(signal)?),
+        })
+    }
+
+    fn set_level(&mut self, signal: Signal, channel: &Channel, level: f32) -> platform::Result<()> {
+        let sound = self.output(signal)?;
+        match channel {
+            Channel::Device => sound.set(level),
+            Channel::Source(source) => sound.set_source(source, level),
+        }
+    }
+
+    fn mixer(&mut self, signal: Signal) -> platform::Result<Vec<(String, SourceVolume)>> {
+        let sources = self.output(signal)?.sources()?;
+        Ok(sources
+            .into_iter()
+            .map(|source| (self.source_name(&source.source), source))
+            .collect())
+    }
+
+    fn source_name(&mut self, source: &Source) -> String {
+        let path = match source {
+            Source::System => return "System sounds".into(),
+            Source::Program(path) => path,
+        };
+        if let Some(name) = self.programs.get(path) {
+            return name.clone();
+        }
+        if self.programs.len() >= MAX_NAMES {
+            self.programs.clear();
+        }
+        let name = shell::title(path).unwrap_or_else(|_| {
+            let file = Path::new(path).file_stem().unwrap_or_default();
+            file.to_string_lossy().into_owned()
+        });
+        self.programs.insert(path.clone(), name.clone());
+        name
     }
 
     fn network(&mut self, signal: Signal) -> platform::Result<Option<Network>> {

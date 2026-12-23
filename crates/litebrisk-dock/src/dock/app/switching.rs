@@ -1,0 +1,119 @@
+//! The dock's part in its own Alt+Tab (ADR 0013): when the keys are taken, and which windows
+//! there are.
+
+use domain::switching::Command;
+use platform::apps::{self, WindowId};
+use platform::switch_keys::SwitchKeys;
+use platform::window::WindowRef;
+
+use super::{Dock, place};
+use crate::dock::switcher::{Candidate, OPEN_AFTER, Opening};
+
+pub(super) const SWITCH_TIMER: usize = 10;
+
+impl Dock {
+    /// Takes Alt+Tab while the setting is on and no program fills the screen.
+    pub(super) fn watch_switching(&mut self, window: WindowRef) {
+        if !self.settings.alt_tab || self.covered {
+            self.switch_keys = None;
+        } else if self.switch_keys.is_none() {
+            match SwitchKeys::new(window) {
+                Ok(keys) => self.switch_keys = Some(keys),
+                Err(error) => self.log.warn(format_args!("{error}")),
+            }
+        }
+    }
+
+    pub(crate) fn takes_alt_tab(&self) -> bool {
+        self.switch_keys.is_some()
+    }
+
+    pub(crate) fn take_switch_commands(&self) -> Vec<Command> {
+        self.switch_keys
+            .as_ref()
+            .map(SwitchKeys::take)
+            .unwrap_or_default()
+    }
+
+    /// The pointer ended the switch: the keys pressed now are not for it.
+    pub(crate) fn end_switch(&self) {
+        if let Some(keys) = &self.switch_keys {
+            keys.end();
+        }
+    }
+
+    /// Whether the switcher's pictures are due, once for each switch.
+    pub(crate) fn take_switch_due(&mut self) -> bool {
+        std::mem::take(&mut self.switch_due)
+    }
+
+    pub(super) fn switch_is_due(&mut self, window: WindowRef) {
+        window.kill_timer(SWITCH_TIMER);
+        self.switch_due = true;
+    }
+
+    /// Which windows there are to switch between; starts the wait for their pictures.
+    pub(crate) fn begin_switch(&mut self, window: WindowRef) -> Option<Opening> {
+        let monitor = match place(&self.settings) {
+            Ok((monitor, _)) => monitor,
+            Err(error) => {
+                self.log.error(format_args!("{error}"));
+                return None;
+            }
+        };
+        let front = apps::foreground();
+        if let Some(front) = front {
+            self.recent.raise(front);
+        }
+        // The listing may be a moment old.
+        let (minimized, open): (Vec<WindowId>, Vec<WindowId>) = self
+            .recent
+            .iter()
+            .filter(|&id| apps::is_user_window(id))
+            .partition(|&id| apps::is_minimized(id));
+        let windows: Vec<Candidate> = open
+            .into_iter()
+            .chain(minimized)
+            .map(|id| Candidate {
+                id,
+                icon: self.icon_of(id),
+            })
+            .collect();
+        self.switch_due = false;
+        window.set_timer(SWITCH_TIMER, OPEN_AFTER);
+        Some(Opening {
+            monitor,
+            in_front: windows.first().is_some_and(|first| Some(first.id) == front),
+            windows,
+        })
+    }
+
+    fn icon_of(&self, window: WindowId) -> Option<platform::shell::Pixels> {
+        let item = self
+            .items
+            .iter()
+            .find(|item| item.windows.contains(&window))?;
+        self.icons.get(&item.name)?.clone()
+    }
+
+    /// Keeps the order of use up to date with a new listing.
+    pub(super) fn note_windows(&mut self) {
+        let here: Vec<WindowId> = self
+            .running
+            .iter()
+            .filter(|running| !running.elsewhere)
+            .map(|running| running.window)
+            .collect();
+        self.recent.keep(&here);
+        if let Some(front) = apps::foreground() {
+            self.recent.raise(front);
+        }
+    }
+
+    pub(super) fn toggle_alt_tab(&mut self, window: WindowRef) {
+        self.settings.alt_tab = !self.settings.alt_tab;
+        self.save_settings();
+        self.watch_switching(window);
+        self.show_panel();
+    }
+}

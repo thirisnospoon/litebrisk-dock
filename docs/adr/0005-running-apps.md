@@ -26,6 +26,18 @@ desktop windows (`Progman`, `WorkerW`) never count. These are the rules the task
 follows; `ITaskbarList::DeleteTab` and similar per-window opt-outs are not visible from
 outside and are not honoured.
 
+Windows on other virtual desktops do not count as running here: a click on a pinned app opens
+it on this desktop, as the taskbar does with its default setting. A program that allows only
+one copy of itself then shows the window it has, and Windows switches to it. So that this is
+no surprise, a pinned app that runs on another desktop only has a faint dot, and its menu lists
+those windows under "On another desktop"; choosing one goes there. They are told from suspended
+Store apps, which are cloaked alike, by `IVirtualDesktopManager`. It cannot move windows of
+other programs, and the interfaces that can are undocumented and change with Windows builds.
+
+A window of the dock that goes away while it has the focus passes it on itself, to the window
+that had it before or to the desktop. Left to Windows, the focus goes to the next window in the
+stack even when that is on another desktop, and the screen switches there.
+
 ### Which app a window belongs to
 
 An app is named by its AppUserModelID when it has one, and by the full path of its
@@ -110,8 +122,8 @@ one window: no `HSHELL_LANGUAGE`, no text services callback (`ITfLanguageProfile
 every time. What every way to switch has in common (Alt+Shift, Ctrl+Shift, Win+Space, the
 grave accent, a key chosen in the settings) is a key, so while two or more layouts are
 installed the dock registers for raw keyboard input (`RIDEV_INPUTSINK`). `WM_INPUT` is only a
-hint to read the layout: the dock never calls `GetRawInputData`, so it does not know which
-key was used. Keys within 100 ms cause one read.
+hint to read the layout; what is read of the key is whether it is a Windows key (ADR 0010).
+Keys within 100 ms cause one read.
 
 ## Rejected
 
@@ -151,11 +163,10 @@ key was used. Keys within 100 ms cause one read.
 ## Threat model
 
 Raw keyboard input could carry what the user types. The dock takes only the fact that a key
-was used: no code reads the message's data, and nothing about it is kept or logged. With one
-layout installed it does not register at all.
+was used and whether it was a Windows key; ADR 0010 has the details.
 
 The dock reads properties that any program on the desktop can read, opens other processes
 only to read their image path, and activates, minimizes or closes windows only in response to
-the user's click on the dock. It never sends input to other programs; the messages it sends
-them are the layout request, to the window in front, and the request to close, to the window
+the user's click on the dock. The only input it sends is a key that means nothing (ADR 0010); the messages it sends
+other programs are the layout request, to the window in front, and the request to close, to the window
 the user chose. Titles can hold private text: they are shown, and never logged or stored.

@@ -48,9 +48,9 @@ fn check(graph: &Graph) -> Vec<String> {
         // A crate not named here is held to the library rule until this table says more.
         let allowed: &[&str] = match name {
             "domain" | "product" => &[],
-            APP => &["domain", "platform", "product", "store"],
-            SETUP => &["domain", "platform", "product"],
-            TOOLS => &["domain", "platform", "product", SETUP],
+            APP => &["domain", "platform", "product", "store", "update"],
+            SETUP | "update" => &["domain", "platform", "product"],
+            TOOLS => &["domain", "platform", "product", SETUP, "update"],
             _ => &["domain"],
         };
         for member in &members_reached {

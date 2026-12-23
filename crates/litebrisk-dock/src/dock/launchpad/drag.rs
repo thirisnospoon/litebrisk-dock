@@ -1,7 +1,7 @@
 //! Dragging a tile: beside another it makes room, on another it makes a folder or goes into
 //! one, out of an open folder it goes back to the grid, at the side it turns the page.
 
-use domain::launchpad::Order;
+use domain::launchpad::{Entry, Order, Spot};
 use platform::PointPx;
 use platform::compose::Transform;
 use platform::window::WindowRef;
@@ -18,15 +18,26 @@ pub(super) struct Drag {
     index: usize,
     /// The order when the drag began, for Esc.
     before: Order,
+    /// The order without the drag's moves, each page as it was: every move starts from it, so
+    /// what made room for the tile on its way goes back. `None` inside a folder.
+    base: Option<Order>,
     at: PointPx,
     /// From the pointer to the tile's middle.
     grab: (f32, f32),
-    /// The tile it moves to once it has rested there.
-    rests: Option<usize>,
+    /// Where it moves to once it has rested there.
+    rests: Option<Rest>,
     /// The tile it would go into.
     onto: Option<usize>,
     /// The way the page is about to turn.
     turning: i32,
+}
+
+/// A place the dragged tile rests over.
+#[derive(Debug, PartialEq, Eq)]
+enum Rest {
+    /// The tile of the open folder whose place it takes.
+    InFolder(usize),
+    OnGrid(Spot),
 }
 
 impl Drag {
@@ -86,6 +97,7 @@ impl View {
             visual,
             index,
             before,
+            base: None,
             at,
             grab: (
                 corner.0 + middle.0 - at.x as f32,
@@ -95,7 +107,50 @@ impl View {
             onto: None,
             turning: 0,
         });
+        if self.open_folder().is_none()
+            && let Some(&Some(place)) = self.places.get(index)
+        {
+            self.free_pages(place);
+        }
         self.dirty = true;
+    }
+
+    /// Prepares the grid for the entry at `place` to be dragged over it: the pages stay as
+    /// they are, and there is an empty one at the end.
+    fn free_pages(&mut self, place: usize) {
+        let entry = |order: &Order| order.entries().get(place).cloned();
+        let Some(entry) = self.library.order.as_ref().and_then(entry) else {
+            return;
+        };
+        let per_page = self.main.grid.per_page();
+        self.library.keep_pages(self.sizes(), per_page);
+        let Some(order) = &mut self.library.order else {
+            return;
+        };
+        order.add_page();
+        let (base, place) = (order.clone(), order.position(&entry));
+        self.refresh(place);
+        let index = place.and_then(|place| self.tile_of(place));
+        if let Some(drag) = &mut self.drag {
+            drag.base = Some(base);
+            drag.rests = None;
+            drag.index = index.unwrap_or(drag.index);
+        }
+    }
+
+    /// Where a tile dropped on `part` of the grid's tile at `cell` goes.
+    fn spot(&self, cell: usize, part: Part) -> Option<Spot> {
+        let per_page = self.main.grid.per_page();
+        let (page, first) = (cell / per_page, cell.is_multiple_of(per_page));
+        let Some(place) = *self.places.get(cell)? else {
+            return Some(Spot::PageEnd(page));
+        };
+        let entry = self.library.order.as_ref()?.entries().get(place)?.clone();
+        Some(match part {
+            Part::After => Spot::After(entry),
+            _ if first => Spot::PageStart(page),
+            _ => Spot::Before(entry),
+        })
     }
 
     pub(super) fn move_drag(&mut self, window: WindowRef, at: PointPx) {
@@ -121,10 +176,11 @@ impl View {
         let hit = board.grid.index_at(x, y - corner.1, board.page());
         let mut onto = None;
         let mut rests = None;
+        let mut beside = None;
         if let Some((cell, part)) = hit
             && cell != index
         {
-            if part == Part::Middle && cell < count && is_app && !inside {
+            if part == Part::Middle && board.is_taken(cell) && is_app && !inside {
                 onto = Some(cell);
             } else {
                 // Where nothing can be dropped into, the middle counts as the far side.
@@ -133,7 +189,12 @@ impl View {
                     Part::Middle => Part::Before,
                     side => side,
                 };
-                rests = moved(index, cell, part, count);
+                rests = if inside {
+                    moved(index, cell, part, count).map(Rest::InFolder)
+                } else {
+                    beside = Some((cell, part));
+                    None
+                };
             }
         }
         let turning = if x < edge && board.page() > 0 {
@@ -144,6 +205,9 @@ impl View {
             0
         };
         board.select(onto);
+        if let Some((cell, part)) = beside {
+            rests = self.spot(cell, part).map(Rest::OnGrid);
+        }
         let Some(drag) = &mut self.drag else {
             return;
         };
@@ -151,7 +215,7 @@ impl View {
         if drag.rests != rests {
             drag.rests = rests;
             window.kill_timer(REST_TIMER);
-            if rests.is_some() {
+            if drag.rests.is_some() {
                 window.set_timer(REST_TIMER, look::REST);
             }
         }
@@ -167,40 +231,60 @@ impl View {
     /// The tile has rested beside another: the others move over.
     pub(super) fn make_room(&mut self, window: WindowRef) {
         window.kill_timer(REST_TIMER);
-        let Some((from, to)) = self
-            .drag
-            .as_mut()
-            .and_then(|drag| Some((drag.index, drag.rests.take()?)))
-        else {
+        let Some(drag) = &mut self.drag else {
+            return;
+        };
+        let from = drag.index;
+        match drag.rests.take() {
+            Some(Rest::InFolder(to)) => self.move_in_folder(from, to),
+            Some(Rest::OnGrid(spot)) => self.move_on_grid(from, &spot),
+            None => {}
+        }
+    }
+
+    fn move_in_folder(&mut self, from: usize, to: usize) {
+        let Some(folder) = self.open_folder().map(|open| open.index) else {
             return;
         };
         let sizes = self.sizes();
-        let folder = self.open_folder().map(|open| open.index);
-        let places = match folder {
-            Some(folder) => self.library.folder_cells(folder, sizes).1,
-            None => self.places.clone(),
-        };
+        let places = self.library.folder_cells(folder, sizes).1;
         let (Some(&at), Some(&target), Some(order)) =
             (places.get(from), places.get(to), &mut self.library.order)
         else {
             return;
         };
         let before = if to > from { target + 1 } else { target };
+        order.move_in_folder(folder, at, before);
         if let Some(drag) = &mut self.drag {
             drag.index = to;
         }
-        if let Some(folder) = folder {
-            order.move_in_folder(folder, at, before);
-            let cells = self.library.folder_cells(folder, sizes).0;
-            let shown = self.board().0.set(cells, Some(to));
-            self.check(shown);
-            // Its tile shows the first programs.
-            self.refresh(None);
-        } else {
-            order.move_entry(at, before);
-            let hidden = if at < before { before - 1 } else { before };
-            self.refresh(Some(hidden));
+        let cells = self.library.folder_cells(folder, sizes).0;
+        let shown = self.board().0.set(cells, Some(to));
+        self.check(shown);
+        // Its tile shows the first programs.
+        self.refresh(None);
+    }
+
+    fn move_on_grid(&mut self, from: usize, spot: &Spot) {
+        let Some(entry) = self.dragged_entry(from) else {
+            return;
+        };
+        let base = self.drag.as_ref().and_then(|drag| drag.base.as_ref());
+        let Some(order) = base.and_then(|base| base.moved(&entry, spot)) else {
+            return;
+        };
+        let place = order.position(&entry);
+        self.library.rearrange(order);
+        self.refresh(place);
+        let index = place.and_then(|place| self.tile_of(place));
+        if let (Some(drag), Some(index)) = (&mut self.drag, index) {
+            drag.index = index;
         }
+    }
+
+    fn dragged_entry(&self, index: usize) -> Option<Entry> {
+        let place = (*self.places.get(index)?)?;
+        self.library.order.as_ref()?.entries().get(place).cloned()
     }
 
     /// Turns the page the tile rests at the side of, and goes on while it stays there.
@@ -233,12 +317,7 @@ impl View {
             return;
         };
         self.close_folder();
-        self.refresh(Some(taken));
-        let index = self.places.iter().position(|place| *place == taken);
-        if let (Some(drag), Some(index)) = (&mut self.drag, index) {
-            drag.index = index;
-            drag.rests = None;
-        }
+        self.free_pages(taken);
         window.kill_timer(REST_TIMER);
     }
 
@@ -248,21 +327,36 @@ impl View {
         let Some(drag) = self.end_drag(window) else {
             return;
         };
-        let onto = drag
-            .onto
-            .and_then(|onto| self.places.get(drag.index).zip(self.places.get(onto)))
-            .map(|(from, onto)| (*from, *onto));
-        if let Some((from, onto)) = onto
-            && let Some(order) = &mut self.library.order
-        {
-            order.join(from, onto);
-            self.refresh(None);
-        } else {
+        if drag.base.is_none() {
             let (x, y) = drag.middle();
             let (board, corner) = self.board();
             board.release((x - corner.0, y - corner.1));
+            board.select(None);
+            self.save_if_changed(&drag.before);
+            return;
         }
-        self.board().0.select(None);
+        let entry = self.dragged_entry(drag.index);
+        let place = |tile: usize| self.places.get(tile).copied().flatten();
+        if let Some((from, onto)) = place(drag.index).zip(drag.onto.and_then(place))
+            && let Some(order) = &mut self.library.order
+        {
+            order.join(from, onto);
+        }
+        let page = self.main.page();
+        let (sizes, per_page) = (self.sizes(), self.main.grid.per_page());
+        self.library.keep_pages(sizes, per_page);
+        // Gone when it went into a folder.
+        let order = self.library.order.as_ref();
+        let place = order.and_then(|order| order.position(entry.as_ref()?));
+        self.refresh(place);
+        // Pages left empty are gone, and the others may have another number.
+        if let Some(tile) = place.and_then(|place| self.tile_of(place))
+            && self.main.grid.page_of(tile) != page
+        {
+            self.main.jump_to(self.main.grid.page_of(tile));
+            self.show_dots();
+        }
+        self.main.release(drag.middle());
         self.save_if_changed(&drag.before);
     }
 

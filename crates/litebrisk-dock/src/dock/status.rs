@@ -8,6 +8,7 @@ use platform::sound::Volume;
 const MUTED: &str = "\u{E74F}";
 /// A speaker with no wave to three.
 const LOUDER: [&str; 4] = ["\u{E992}", "\u{E993}", "\u{E994}", "\u{E995}"];
+const WIFI: &str = "\u{E701}";
 const OFFLINE: &str = "\u{F384}";
 /// The charge from which the battery is shown as low, in percent.
 const LOW: u8 = 20;
@@ -23,32 +24,68 @@ pub(crate) enum Known<T> {
     Is(T),
 }
 
-pub(crate) fn network_sign(network: &Known<Network>) -> Option<&'static str> {
+/// Two glyphs in the same place: what applies now over a faint one of all there could be, so
+/// a sign keeps its shape whatever it says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Sign {
+    pub(crate) faint: Option<&'static str>,
+    pub(crate) lit: Option<&'static str>,
+}
+
+impl Sign {
+    fn lit(glyph: &'static str) -> Self {
+        Self {
+            faint: None,
+            lit: Some(glyph),
+        }
+    }
+
+    fn faint(glyph: &'static str) -> Self {
+        Self {
+            faint: Some(glyph),
+            lit: None,
+        }
+    }
+}
+
+pub(crate) fn network_sign(network: &Known<Network>) -> Sign {
     match network {
-        Known::No => None,
-        Known::Absent => Some(OFFLINE),
-        Known::Is(network) => Some(match (network.link, network.internet) {
+        Known::No => Sign::faint(WIFI),
+        Known::Absent => Sign::lit(OFFLINE),
+        Known::Is(network) => Sign::lit(match (network.link, network.internet) {
             (Link::Wired, true) => "\u{E839}",
             (Link::Wired, false) => "\u{EB56}",
-            (Link::WiFi, true) => "\u{E701}",
+            (Link::WiFi, true) => WIFI,
             (Link::WiFi, false) => "\u{EB63}",
             (Link::Cellular, _) => "\u{EC3B}",
         }),
     }
 }
 
-pub(crate) fn sound_sign(sound: &Known<Volume>) -> Option<&'static str> {
+/// What the button that turns the sound off shows: whether it is.
+pub(crate) fn mute_glyph(muted: bool) -> &'static str {
+    if muted { MUTED } else { LOUDER[3] }
+}
+
+pub(crate) fn sound_sign(sound: &Known<Volume>) -> Sign {
+    let all = LOUDER[3];
     match sound {
-        Known::No => None,
-        Known::Absent => Some(MUTED),
-        Known::Is(volume) if volume.muted => Some(MUTED),
+        Known::No => Sign::faint(all),
+        Known::Absent => Sign::lit(MUTED),
+        Known::Is(volume) if volume.muted => Sign::lit(MUTED),
         // As the taskbar draws it: a wave more from 1%, 33% and 66%.
-        Known::Is(volume) => Some(match volume.percent {
-            0 => LOUDER[0],
-            1..=32 => LOUDER[1],
-            33..=65 => LOUDER[2],
-            _ => LOUDER[3],
-        }),
+        Known::Is(volume) => {
+            let waves = match volume.percent {
+                0 => 0,
+                1..=32 => 1,
+                33..=65 => 2,
+                _ => return Sign::lit(all),
+            };
+            Sign {
+                faint: Some(all),
+                lit: Some(LOUDER[waves]),
+            }
+        }
     }
 }
 
@@ -229,11 +266,11 @@ mod tests {
     #[test]
     fn a_muted_device_shows_as_muted_whatever_its_volume() {
         let at = |percent, muted| Known::Is(Volume { percent, muted });
-        assert_eq!(sound_sign(&at(80, true)), Some(MUTED));
-        assert_eq!(sound_sign(&at(80, false)), Some(LOUDER[3]));
-        assert_eq!(sound_sign(&at(0, false)), Some(LOUDER[0]));
+        assert_eq!(sound_sign(&at(80, true)), Sign::lit(MUTED));
+        assert_eq!(sound_sign(&at(80, false)), Sign::lit(LOUDER[3]));
+        assert_eq!(sound_sign(&at(0, false)).lit, Some(LOUDER[0]));
         assert_eq!(describe_sound(&at(80, true)).as_deref(), Some("Muted"));
-        assert_eq!(sound_sign(&Known::No), None);
+        assert_eq!(sound_sign(&Known::No).lit, None);
     }
 
     #[test]

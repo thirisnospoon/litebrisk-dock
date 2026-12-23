@@ -1,5 +1,6 @@
 //! `launchpad.cache`: the installed programs and their icons as last seen, so the launchpad
-//! opens with them at once. Everything in it can be found again; a file that does not read
+//! opens with them at once. `dock.cache` has the icons of the pins alone, in the same form, for
+//! the dock's first picture. Everything in it can be found again; a file that does not read
 //! right is ignored and replaced.
 
 use std::io::Read;
@@ -9,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::{Result, fs};
 
 pub(crate) const FILE: &str = "launchpad.cache";
+pub(crate) const PINS_FILE: &str = "dock.cache";
 /// Changes with the format, so another version's file is ignored.
 const MAGIC: &[u8; 8] = b"LBDPAD02";
 /// Room for a thousand icons at 150% scale. What does not fit is not kept.

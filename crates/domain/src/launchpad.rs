@@ -1,6 +1,6 @@
 //! The launchpad's own order of programs, with folders, and the search over their names.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// Far past any real number of installed programs; more are ignored.
 pub const MAX_APPS: usize = 2000;
@@ -13,6 +13,19 @@ pub enum Entry {
     /// A program, by its id in the shell's list.
     App(String),
     Folder(Folder),
+    /// What follows begins on a new page, however much room is left.
+    PageBreak,
+}
+
+/// Where a dragged entry is let go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Spot {
+    Before(Entry),
+    After(Entry),
+    /// The beginning of a page, counted from 0.
+    PageStart(usize),
+    /// Behind everything on a page.
+    PageEnd(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -41,11 +54,15 @@ const TOOLS: &str = "Tools";
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Order {
     entries: Vec<Entry>,
+    /// Programs the user does not want to see in the grid, by id in lower case. They keep
+    /// their place.
+    hidden: BTreeSet<String>,
 }
 
 impl Order {
     /// An order read from a file: programs named twice, empty ids and empty folders are
-    /// dropped, names cut, and everything past [`MAX_APPS`] ignored.
+    /// dropped, names cut, and everything past [`MAX_APPS`] ignored. So are page breaks with
+    /// nothing between them.
     #[must_use]
     pub fn new(entries: Vec<Entry>) -> Self {
         let mut seen = HashSet::new();
@@ -61,9 +78,133 @@ impl Order {
                     folder.name = folder_name(&folder.name);
                     (!folder.apps.is_empty()).then_some(Entry::Folder(folder))
                 }
+                Entry::PageBreak => Some(entry),
             })
             .collect();
-        Self { entries }
+        let mut order = Self {
+            entries,
+            hidden: BTreeSet::new(),
+        };
+        order.drop_empty_pages();
+        order
+    }
+
+    #[must_use]
+    pub fn with_hidden(mut self, ids: impl IntoIterator<Item = String>) -> Self {
+        self.hidden = ids
+            .into_iter()
+            .take(MAX_APPS)
+            .map(|id| id.to_lowercase())
+            .collect();
+        self
+    }
+
+    /// The hidden programs, by id in lower case.
+    pub fn hidden(&self) -> impl Iterator<Item = &str> {
+        self.hidden.iter().map(String::as_str)
+    }
+
+    #[must_use]
+    pub fn is_hidden(&self, id: &str) -> bool {
+        self.hidden.contains(&id.to_lowercase())
+    }
+
+    pub fn set_hidden(&mut self, id: &str, hidden: bool) {
+        let id = id.to_lowercase();
+        if !hidden {
+            self.hidden.remove(&id);
+        } else if self.hidden.len() < MAX_APPS {
+            self.hidden.insert(id);
+        }
+    }
+
+    fn drop_empty_pages(&mut self) {
+        let mut after_break = true;
+        self.entries.retain(|entry| {
+            let is_break = *entry == Entry::PageBreak;
+            let keep = !(is_break && after_break);
+            after_break = is_break;
+            keep
+        });
+        if self.entries.last() == Some(&Entry::PageBreak) {
+            self.entries.pop();
+        }
+    }
+
+    /// The entries `shown` on each page, by index. What does not fit on a page goes to the
+    /// beginning of the next one. A page may be empty.
+    #[must_use]
+    pub fn pages(&self, per_page: usize, shown: impl Fn(usize) -> bool) -> Vec<Vec<usize>> {
+        let per_page = per_page.max(1);
+        let mut pages = Vec::new();
+        let mut page = Vec::new();
+        for (at, entry) in self.entries.iter().enumerate() {
+            if *entry == Entry::PageBreak {
+                let rest = page.split_off(per_page.min(page.len()));
+                pages.push(std::mem::replace(&mut page, rest));
+            } else if shown(at) {
+                page.push(at);
+            }
+        }
+        while page.len() > per_page {
+            let rest = page.split_off(per_page);
+            pages.push(std::mem::replace(&mut page, rest));
+        }
+        pages.push(page);
+        pages
+    }
+
+    /// Makes each of `pages`, as [`Order::pages`] gives them, a page of its own, so that what
+    /// changes on one leaves the others as they are. Empty ones go.
+    pub fn keep_pages(&mut self, pages: &[Vec<usize>]) {
+        let starts: HashSet<usize> = pages
+            .iter()
+            .filter_map(|page| page.first().copied())
+            .collect();
+        let entries = std::mem::take(&mut self.entries);
+        for (at, entry) in entries.into_iter().enumerate() {
+            if starts.contains(&at) {
+                self.entries.push(Entry::PageBreak);
+            }
+            if entry != Entry::PageBreak {
+                self.entries.push(entry);
+            }
+        }
+        self.drop_empty_pages();
+    }
+
+    /// Adds an empty page at the end, to drop something on.
+    pub fn add_page(&mut self) {
+        self.entries.push(Entry::PageBreak);
+    }
+
+    /// Where an entry equal to `entry` is.
+    #[must_use]
+    pub fn position(&self, entry: &Entry) -> Option<usize> {
+        self.entries.iter().position(|other| other == entry)
+    }
+
+    /// This order with `entry` moved to `spot`; `None` when either is not there.
+    #[must_use]
+    pub fn moved(&self, entry: &Entry, spot: &Spot) -> Option<Self> {
+        let mut order = self.clone();
+        let entry = order.entries.remove(self.position(entry)?);
+        let page_break = |page: usize| {
+            let breaks = order.entries.iter().enumerate();
+            breaks
+                .filter(|(_, entry)| **entry == Entry::PageBreak)
+                .map(|(at, _)| at)
+                .nth(page)
+        };
+        let at = match spot {
+            Spot::Before(other) => order.position(other)?,
+            Spot::After(other) => order.position(other)? + 1,
+            Spot::PageStart(0) => 0,
+            Spot::PageStart(page) => page_break(page - 1)? + 1,
+            Spot::PageEnd(page) => page_break(*page).unwrap_or(order.entries.len()),
+        };
+        order.entries.insert(at, entry);
+        Some(order)
     }
 
     #[must_use]
@@ -75,7 +216,7 @@ impl Order {
     pub fn folder(&self, index: usize) -> Option<&Folder> {
         match self.entries.get(index)? {
             Entry::Folder(folder) => Some(folder),
-            Entry::App(_) => None,
+            Entry::App(_) | Entry::PageBreak => None,
         }
     }
 
@@ -89,6 +230,7 @@ impl Order {
             .flat_map(|entry| match entry {
                 Entry::App(id) => std::slice::from_ref(id),
                 Entry::Folder(folder) => folder.apps.as_slice(),
+                Entry::PageBreak => &[],
             })
             .map(|id| id.to_lowercase())
             .collect();
@@ -149,6 +291,7 @@ impl Order {
             let inside = match entry {
                 Entry::App(app) => is_it(app).then_some(None),
                 Entry::Folder(folder) => folder.apps.iter().position(is_it).map(Some),
+                Entry::PageBreak => None,
             };
             inside.map(|inside| (at, inside))
         })
@@ -197,13 +340,14 @@ impl Order {
     /// the program there. Returns the folder's index; `None` when nothing changed, as for a
     /// folder dropped on something.
     pub fn join(&mut self, from: usize, onto: usize) -> Option<usize> {
-        if from == onto || onto >= self.entries.len() {
+        if from == onto {
             return None;
         }
         let Some(Entry::App(id)) = self.entries.get(from).cloned() else {
             return None;
         };
-        match &mut self.entries[onto] {
+        match self.entries.get_mut(onto)? {
+            Entry::PageBreak => return None,
             Entry::Folder(folder) => folder.apps.push(id),
             Entry::App(first) => {
                 let apps = vec![std::mem::take(first), id];
@@ -422,6 +566,81 @@ mod tests {
         list.move_entry(9, 0);
         list.move_entry(0, 9);
         assert_eq!(list, order(&["b", "a", "c", "d"]));
+    }
+
+    fn paged(pages: &[&[&str]]) -> Order {
+        let mut entries = Vec::new();
+        for page in pages {
+            entries.push(Entry::PageBreak);
+            entries.extend(page.iter().map(|id| app(id)));
+        }
+        Order::new(entries)
+    }
+
+    fn shown(order: &Order, per_page: usize) -> Vec<String> {
+        let pages = order.pages(per_page, |_| true);
+        let id = |at: usize| match &order.entries()[at] {
+            Entry::App(id) => id.clone(),
+            _ => "?".into(),
+        };
+        pages
+            .into_iter()
+            .map(|page| page.into_iter().map(id).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_page_keeps_its_room_when_something_leaves_it() {
+        let mut list = order(&["a", "b", "c", "d", "e"]);
+        assert_eq!(shown(&list, 3), ["abc", "de"]);
+        list.keep_pages(&list.pages(3, |_| true));
+        assert_eq!(list, paged(&[&["a", "b", "c"], &["d", "e"]]));
+        let list = list.moved(&app("a"), &Spot::PageEnd(1)).unwrap();
+        assert_eq!(shown(&list, 3), ["bc", "dea"]);
+        // The last place of a page with room, and a page of its own.
+        let list = list.moved(&app("d"), &Spot::PageEnd(0)).unwrap();
+        assert_eq!(shown(&list, 3), ["bcd", "ea"]);
+        let mut wide = list;
+        wide.add_page();
+        let wide = wide.moved(&app("e"), &Spot::PageEnd(2)).unwrap();
+        assert_eq!(shown(&wide, 3), ["bcd", "a", "e"]);
+    }
+
+    #[test]
+    fn a_full_page_passes_its_last_on() {
+        let list = paged(&[&["a", "b"], &["c", "d"], &["e"]]);
+        let list = list.moved(&app("e"), &Spot::Before(app("b"))).unwrap();
+        assert_eq!(shown(&list, 2), ["ae", "bc", "d"]);
+        // Before what was passed on, but on the page it shows on.
+        let list = list.moved(&app("a"), &Spot::PageStart(1)).unwrap();
+        assert_eq!(shown(&list, 2), ["eb", "ac", "d"]);
+        // A smaller screen shows more pages of the same order.
+        assert_eq!(shown(&list, 1), ["e", "b", "a", "c", "d"]);
+        assert_eq!(list.moved(&app("x"), &Spot::PageEnd(0)), None);
+        assert_eq!(list.moved(&app("a"), &Spot::After(app("x"))), None);
+    }
+
+    #[test]
+    fn pages_without_anything_are_dropped() {
+        assert_eq!(
+            paged(&[&[], &["a"], &[], &["b"], &[]]),
+            paged(&[&["a"], &["b"]])
+        );
+        let mut list = paged(&[&["a"], &["b"], &["c"]]);
+        let list_pages = list.pages(5, |at| list.entries()[at] != app("b"));
+        assert_eq!(list_pages, [vec![0], vec![], vec![4]]);
+        list.keep_pages(&list_pages);
+        assert_eq!(list, paged(&[&["a", "b"], &["c"]]));
+    }
+
+    #[test]
+    fn a_hidden_program_keeps_its_place() {
+        let mut list = order(&["a", "b"]).with_hidden(["B".to_owned()]);
+        assert!(list.is_hidden("b") && !list.is_hidden("a"));
+        list.set_hidden("b", false);
+        list.set_hidden("A", true);
+        assert_eq!(list.hidden().collect::<Vec<_>>(), ["a"]);
+        assert_eq!(list.entries(), order(&["a", "b"]).entries());
     }
 
     #[test]

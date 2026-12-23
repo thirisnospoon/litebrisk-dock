@@ -16,6 +16,7 @@ platform = { path = "crates/platform" }
 product = { path = "crates/product" }
 setup = { path = "crates/setup" }
 store = { path = "crates/store" }
+update = { path = "crates/update" }
 
 # settings.json and the taskbar journal.
 serde = { version = "1", features = ["derive"] }

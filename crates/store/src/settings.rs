@@ -40,6 +40,9 @@ pub const MAX_MONITORS: usize = 32;
 /// Monitor ids are device paths of about a hundred characters; longer keys are not ids.
 const MAX_MONITOR_ID: usize = 512;
 
+/// Longer than any version.
+const MAX_VERSION: usize = 64;
+
 /// A pinned item: a shell parsing name, such as a path to a shortcut or
 /// `shell:AppsFolder\<AppUserModelID>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +62,21 @@ pub struct Settings {
     pub magnified_size: u32,
     /// Space below the dock, in DIPs, within [`BOTTOM_MARGINS`].
     pub bottom_margin: u32,
+    /// Whether the recycle bin is at the end of the dock.
+    pub recycle_bin: bool,
+    /// Whether the charge is shown in percent next to the battery.
+    pub battery_percent: bool,
+    /// Whether the Windows key pressed alone opens the launchpad instead of the Start menu.
+    pub windows_key: bool,
+    /// Whether the dock shows its own switcher for Alt+Tab instead of Windows'.
+    pub alt_tab: bool,
+    /// Whether the dock looks for a newer version once a day.
+    pub check_updates: bool,
+    /// Whether it installs one by itself while nobody uses the PC.
+    pub idle_updates: bool,
+    /// The version not to offer: the user skipped it, or it failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_update: Option<String>,
     /// The monitor the dock is on, by its id; the primary monitor when unset or when that
     /// monitor is not connected.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -100,6 +118,13 @@ impl Default for Settings {
             magnification: true,
             magnified_size: DEFAULT_MAGNIFIED_SIZE,
             bottom_margin: DEFAULT_BOTTOM_MARGIN,
+            recycle_bin: true,
+            battery_percent: true,
+            windows_key: true,
+            alt_tab: false,
+            check_updates: false,
+            idle_updates: false,
+            skip_update: None,
             monitor: None,
             monitors: BTreeMap::new(),
             tray_shown: Vec::new(),
@@ -205,6 +230,13 @@ impl Settings {
         for own in self.monitors.values_mut() {
             own.icon_size = own.icon_size.map(clamp_icon_size);
         }
+        if self
+            .skip_update
+            .as_ref()
+            .is_some_and(|version| version.len() > MAX_VERSION)
+        {
+            self.skip_update = None;
+        }
         let mut shown = std::collections::HashSet::new();
         self.tray_shown.retain(|name| {
             !name.trim().is_empty() && name.len() <= MAX_TRAY_NAME && shown.insert(name.clone())
@@ -262,6 +294,13 @@ mod tests {
             magnification: false,
             magnified_size: 200,
             bottom_margin: 0,
+            recycle_bin: false,
+            battery_percent: false,
+            windows_key: false,
+            alt_tab: true,
+            check_updates: true,
+            idle_updates: true,
+            skip_update: Some("0.2.0".into()),
             monitor: Some(r"\\?\DISPLAY#A".into()),
             monitors: BTreeMap::from([(
                 r"\\?\DISPLAY#B".into(),

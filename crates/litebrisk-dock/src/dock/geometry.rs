@@ -75,7 +75,10 @@ impl Geometry {
         let below = dock.bottom_margin;
         let grown = (metrics.max_icon() - metrics.icon - padding).max(0.0) + style::TOP_ROOM;
         let above = grown.max(overflow) + style::TIP_ROOM;
-        let height = ((background + below + above) * scale).ceil() as i32;
+        // Short of the monitor's top: Explorer takes a window that covers all of it for a
+        // full-screen program, and the dock would make way for itself.
+        let tallest = monitor.bounds.height() - (style::TOP_ROOM * scale).ceil() as i32;
+        let height = (((background + below + above) * scale).ceil() as i32).min(tallest);
         let width = monitor.bounds.width();
         let window = RectPx {
             left: monitor.bounds.left,
@@ -181,6 +184,18 @@ mod tests {
             let tallest = geometry.metrics.max_icon() * geometry.scale;
             assert!(geometry.baseline - tallest >= 0.0, "dpi {dpi}");
             assert!(geometry.background_bottom < geometry.window.height() as f32);
+        }
+    }
+
+    #[test]
+    fn the_window_never_covers_the_monitor() {
+        for dpi in [96, 120, 144, 192] {
+            let monitor = monitor(1920, 1080, dpi);
+            let whole = monitor.bounds.height() as f32 / monitor.scale();
+            let geometry = Geometry::new(&monitor, 7, &Proportions::sized(42, true), 0.0, whole);
+            assert!(geometry.window.top > 0, "dpi {dpi}");
+            assert!(geometry.window.top < 20, "dpi {dpi}");
+            assert_eq!(geometry.window.bottom, 1080);
         }
     }
 

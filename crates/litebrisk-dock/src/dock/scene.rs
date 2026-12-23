@@ -41,6 +41,8 @@ pub(crate) struct Scene {
     items: Layer,
     tiles: Vec<Tile>,
     dot: Image,
+    /// The line before an icon set apart.
+    divider: Layer,
     /// Takes the dot's place under an app that wants attention.
     bar: Image,
 }
@@ -83,8 +85,10 @@ pub(crate) struct PanelLook<'a> {
     /// For each shown entry, its icon's pixels once drawn; none for a gap.
     pub(crate) tray: &'a [Option<&'a Pixels>],
     pub(crate) arrow: &'a Text,
-    /// The signs on the quick settings button, left to right.
-    pub(crate) status: &'a [Text],
+    pub(crate) network: &'a SignLook,
+    pub(crate) sound: &'a SignLook,
+    pub(crate) quick_settings: &'a Text,
+    pub(crate) update: &'a Text,
     /// None without a battery.
     pub(crate) battery: Option<&'a BatteryLook>,
     /// The keyboard layout's name, when known.
@@ -93,14 +97,23 @@ pub(crate) struct PanelLook<'a> {
     pub(crate) date: &'a Text,
 }
 
-/// The battery: a case filled as far as the charge, with the number inside.
+/// A sign as glyphs of one size laid over each other.
+pub(crate) struct SignLook {
+    pub(crate) faint: Option<Text>,
+    pub(crate) lit: Option<Text>,
+}
+
+/// The battery: the number, then a case filled as far as the charge.
 pub(crate) struct BatteryLook {
     /// From 0 to 1.
     pub(crate) charge: f32,
     pub(crate) fill: Color,
-    /// Before the number: a bolt or a leaf.
+    /// In the case: a bolt or a leaf.
     pub(crate) sign: Option<Text>,
-    pub(crate) percent: Text,
+    /// `None` when the user turned the number off.
+    pub(crate) percent: Option<Text>,
+    /// Room for the number and the space after it, in pixels, whatever its digits.
+    pub(crate) percent_width: f32,
 }
 
 /// What the area above the arrow shows: the hidden icons or the dock's settings.
@@ -153,7 +166,20 @@ pub(crate) struct MenuLook<'a> {
     pub(crate) rows: &'a [Row],
     /// Each row's label.
     pub(crate) labels: &'a [Text],
+    /// Each level's value.
+    pub(crate) values: &'a [Option<Text>],
     pub(crate) check: &'a Text,
+    /// For the button beside the volume.
+    pub(crate) speaker: &'a Text,
+}
+
+/// Where an app has windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Presence {
+    Closed,
+    /// Only on other virtual desktops.
+    Elsewhere,
+    Here,
 }
 
 /// One item: its icon and the dot shown under it while the app runs.
@@ -163,7 +189,7 @@ struct Tile {
     /// size are scaled until they are drawn again.
     edge: f32,
     dot: Layer,
-    running: bool,
+    presence: Presence,
     attention: bool,
 }
 
@@ -182,7 +208,7 @@ pub(crate) struct Marked {
 #[derive(Clone, Copy)]
 pub(crate) struct Tiling<'a> {
     pub(crate) icon: Option<&'a Pixels>,
-    pub(crate) running: bool,
+    pub(crate) presence: Presence,
     /// Its app wants attention.
     pub(crate) attention: bool,
 }
@@ -193,6 +219,8 @@ impl Scene {
         let background = Background::new(&compositor)?;
         let items = compositor.create_layer()?;
         compositor.root().add(&items)?;
+        let divider = compositor.create_layer()?;
+        compositor.root().add(&divider)?;
         let panel = PanelLayers {
             background: Background::new(&compositor)?,
             highlight: compositor.create_layer()?,
@@ -223,6 +251,7 @@ impl Scene {
             items,
             tiles: Vec::new(),
             dot,
+            divider,
             bar,
         };
         scene.reshape(geometry)?;
@@ -242,6 +271,14 @@ impl Scene {
             geometry.background_bottom - geometry.panel_top,
             geometry.panel_radius(),
         )?;
+        let line = rounded(
+            &self.compositor,
+            geometry.scale.round().max(1.0),
+            (geometry.metrics.icon * style::DIVIDER_HEIGHT * geometry.scale).round(),
+            0.0,
+            style::DIVIDER_FILL,
+        )?;
+        self.divider.set_image(Some(&line))?;
         self.dot = rounded(
             &self.compositor,
             geometry.dot,
@@ -295,7 +332,7 @@ impl Scene {
                 icon,
                 edge: 0.0,
                 dot,
-                running: item.running,
+                presence: item.presence,
                 attention: item.attention,
             };
             if let Some(pixels) = item.icon {
@@ -344,6 +381,21 @@ impl Scene {
             geometry.background_top,
         )?;
 
+        let metrics = &geometry.metrics;
+        let last = layout.slots.last().filter(|_| metrics.apart > 0.0);
+        if let Some(slot) = last {
+            let room = metrics.gap + metrics.apart * metrics.pitch();
+            let x = geometry.to_client(slot.center - (slot.size + room) / 2.0);
+            let icon = metrics.icon * geometry.scale;
+            let above = icon * (1.0 + style::DIVIDER_HEIGHT) / 2.0;
+            self.divider.set_transform(Transform::translate(
+                x.round(),
+                (geometry.baseline - above).round(),
+            ))?;
+        }
+        self.divider
+            .set_opacity(if last.is_some() { 1.0 } else { 0.0 })?;
+
         let half_dot = geometry.dot / 2.0;
         if let Some(tile) = marked.carried.and_then(|index| self.tiles.get(index)) {
             tile.icon.set_opacity(0.0)?;
@@ -384,7 +436,11 @@ impl Scene {
                 (center - self.mark(tile.attention).width() as f32 / 2.0).round(),
                 (geometry.dot_center - half_dot).round(),
             ))?;
-            tile.dot.set_opacity(if tile.running { 1.0 } else { 0.0 })?;
+            tile.dot.set_opacity(match tile.presence {
+                Presence::Here => 1.0,
+                Presence::Elsewhere => style::ELSEWHERE_OPACITY,
+                Presence::Closed => 0.0,
+            })?;
         }
 
         // The notification area's content keeps its place from the right end; while the
@@ -430,7 +486,12 @@ impl Scene {
                     None => continue,
                 },
                 Part::Arrow => self.text_image(&[(look.arrow, style::TEXT_COLOR)])?,
-                Part::QuickSettings => self.line_image(look.status, geometry.scale)?,
+                Part::Network => self.sign_image(look.network)?,
+                Part::Sound => self.sign_image(look.sound)?,
+                Part::QuickSettings => {
+                    self.text_image(&[(look.quick_settings, style::TEXT_COLOR)])?
+                }
+                Part::Update => self.text_image(&[(look.update, style::UPDATE_COLOR)])?,
                 Part::Battery => match look.battery {
                     Some(battery) => self.battery_image(battery, geometry.scale)?,
                     None => continue,
@@ -456,94 +517,37 @@ impl Scene {
         Ok(())
     }
 
-    /// The number reads on both sides of the charge's edge: dark over the fill, light over the
-    /// empty part.
     fn battery_image(&self, look: &BatteryLook, scale: f32) -> platform::Result<Image> {
-        let px = |dips: f32| (dips * scale).round();
-        let (width, height) = (px(style::BATTERY.0), px(style::BATTERY.1));
-        let (cap_width, cap_height) = (px(style::BATTERY_CAP.0), px(style::BATTERY_CAP.1));
-        let case = RectF {
-            left: 0.0,
-            top: 0.0,
-            right: width,
-            bottom: height,
-        };
-        // Reaches under the case's edge, so only its outer end shows as round.
-        let cap = RectF {
-            left: width - cap_width,
-            top: ((height - cap_height) / 2.0).round(),
-            right: width + cap_width,
-            bottom: ((height + cap_height) / 2.0).round(),
-        };
-        let edge = (width * look.charge).round();
-        let texts: Vec<&Text> = look.sign.iter().chain([&look.percent]).collect();
-        let space = style::BATTERY_SPACE * scale;
-        let line = texts.iter().map(|t| t.width).sum::<f32>() + space * (texts.len() - 1) as f32;
-        let radius = style::BATTERY_RADIUS * scale;
-
-        let mut drawn = Ok(());
-        let image =
-            self.compositor
-                .create_image((width + cap_width) as u32, height as u32, |canvas| {
-                    let part = |canvas: &mut Canvas<'_>, fill, ink| {
-                        canvas.fill_round_rect(case, radius, Paint::Solid(fill))?;
-                        let mut x = (width - line) / 2.0;
-                        for text in &texts {
-                            let y = ((height - text.height) / 2.0).round();
-                            canvas.draw_text(text, x.round(), y, ink)?;
-                            x += text.width + space;
-                        }
-                        Ok(())
-                    };
-                    let charged = RectF {
-                        right: edge,
-                        ..case
-                    };
-                    let empty = RectF { left: edge, ..case };
-                    let outside = RectF {
-                        left: width,
-                        right: width + cap_width,
-                        ..case
-                    };
-                    drawn = canvas
-                        .clipped(charged, |canvas| {
-                            part(canvas, look.fill, style::BATTERY_INK)
-                        })
-                        .and_then(|()| {
-                            canvas.clipped(empty, |canvas| {
-                                part(canvas, style::BATTERY_EMPTY, style::TEXT_COLOR)
-                            })
-                        })
-                        .and_then(|()| {
-                            canvas.clipped(outside, |canvas| {
-                                canvas.fill_round_rect(
-                                    cap,
-                                    cap_width,
-                                    Paint::Solid(style::BATTERY_EMPTY),
-                                )
-                            })
-                        });
-                })?;
-        drawn.map(|()| image)
-    }
-
-    /// Texts next to each other, `STATUS_SPACE` apart, each centred on the line.
-    fn line_image(&self, texts: &[Text], scale: f32) -> platform::Result<Image> {
-        let width = line_width(texts, scale).ceil();
-        let height = texts.iter().map(|t| t.height).fold(0.0, f32::max).ceil();
+        let shape = BatteryShape::new(look, scale);
+        let (width, height) = (shape.cap.right as u32, shape.height as u32);
         let mut drawn = Ok(());
         let image = self
             .compositor
-            .create_image(width as u32, height as u32, |canvas| {
-                let mut x = 0.0;
-                for text in texts {
-                    let y = ((height - text.height) / 2.0).round();
-                    if drawn.is_ok() {
-                        drawn = canvas.draw_text(text, x, y, style::TEXT_COLOR);
-                    }
-                    x += text.width + style::STATUS_SPACE * scale;
-                }
-            })?;
+            .create_image(width, height, |canvas| drawn = shape.draw(canvas, look))?;
+        drawn.map(|()| image)
+    }
+
+    fn sign_image(&self, look: &SignLook) -> platform::Result<Image> {
+        let glyphs = [
+            (&look.faint, style::FAINT_COLOR),
+            (&look.lit, style::TEXT_COLOR),
+        ];
+        let size = |of: fn(&Text) -> f32| {
+            let sizes = glyphs
+                .iter()
+                .filter_map(|(glyph, _)| glyph.as_ref())
+                .map(of);
+            sizes.fold(1.0, f32::max).ceil() as u32
+        };
+        let mut drawn = Ok(());
+        let image =
+            self.compositor
+                .create_image(size(|t| t.width), size(|t| t.height), |canvas| {
+                    drawn = glyphs
+                        .iter()
+                        .filter_map(|(glyph, color)| Some((glyph.as_ref()?, *color)))
+                        .try_for_each(|(glyph, color)| canvas.draw_text(glyph, 0.0, 0.0, color));
+                })?;
         drawn.map(|()| image)
     }
 
@@ -600,7 +604,7 @@ impl Scene {
             &self.compositor,
             (rect.right - rect.left).round(),
             (rect.bottom - rect.top).round(),
-            6.0 * scale,
+            style::HIGHLIGHT_RADIUS * scale,
             fill,
         )?;
         layer.set_image(Some(&image))?;
@@ -873,6 +877,25 @@ impl Scene {
                     scale,
                 )?;
             }
+            if let Some(level) = &row.level {
+                let (left, right) = menu::track(look.rows, index, look.size.0);
+                let (left, right) = (left * scale, right * scale);
+                let (line, track) = menu::level_lines(look.rows, index);
+                let line = line * scale;
+                let label = self.text_image(&[(label, style::TEXT_COLOR)])?;
+                self.place(parent, &label, left, line - label.height() as f32 / 2.0)?;
+                if let Some(value) = &look.values[index] {
+                    let value = self.text_image(&[(value, style::DAY_COLOR)])?;
+                    let x = right - value.width() as f32;
+                    self.place(parent, &value, x, line - value.height() as f32 / 2.0)?;
+                }
+                let fraction = f32::from(level.percent) / 100.0;
+                self.draw_slider(parent, left, right, track * scale, fraction, scale)?;
+                if let Some(button) = menu::button(look.rows, index, look.size.0) {
+                    self.draw_mute(parent, button, look.speaker, level.muted, scale)?;
+                }
+                continue;
+            }
             if row.checked {
                 let check = self.text_image(&[(look.check, style::TEXT_COLOR)])?;
                 self.place(
@@ -896,6 +919,39 @@ impl Scene {
             )?;
         }
         Ok(())
+    }
+
+    /// Draws the button that turns the sound off, filled while it is off.
+    fn draw_mute(
+        &self,
+        parent: &Layer,
+        button: RectF,
+        speaker: &Text,
+        muted: bool,
+        scale: f32,
+    ) -> platform::Result<()> {
+        let (fill, color) = if muted {
+            (style::VALUE_FILL, style::KNOB_ON_FILL)
+        } else {
+            (style::BUTTON_FILL, style::TEXT_COLOR)
+        };
+        let (left, top) = ((button.left * scale).round(), (button.top * scale).round());
+        let edge = ((button.right - button.left) * scale).round();
+        let plate = rounded(
+            &self.compositor,
+            edge,
+            edge,
+            style::HIGHLIGHT_RADIUS * scale,
+            fill,
+        )?;
+        self.place(parent, &plate, left, top)?;
+        let glyph = self.text_image(&[(speaker, color)])?;
+        self.place(
+            parent,
+            &glyph,
+            left + (edge - glyph.width() as f32) / 2.0,
+            top + (edge - glyph.height() as f32) / 2.0,
+        )
     }
 
     /// Places the menu, as `place_overflow` does the hidden icons.
@@ -1084,10 +1140,108 @@ impl Scene {
     }
 }
 
-/// The width of texts next to each other, in pixels.
-pub(crate) fn line_width(texts: &[Text], scale: f32) -> f32 {
-    let spaces = texts.len().saturating_sub(1) as f32 * style::STATUS_SPACE * scale;
-    texts.iter().map(|text| text.width).sum::<f32>() + spaces
+/// Where the parts of the battery are, in pixels.
+struct BatteryShape {
+    /// Between the number and the case.
+    space: f32,
+    height: f32,
+    line: f32,
+    radius: f32,
+    /// How far the charge is from the case's outer edge.
+    inset: f32,
+    case: RectF,
+    cap: RectF,
+}
+
+impl BatteryShape {
+    fn new(look: &BatteryLook, scale: f32) -> Self {
+        let px = |dips: f32| (dips * scale).round();
+        let (width, case_height) = (px(style::BATTERY.0), px(style::BATTERY.1));
+        let (cap_width, cap_height) = (px(style::BATTERY_CAP.0), px(style::BATTERY_CAP.1));
+        let line = px(style::BATTERY_LINE).max(1.0);
+        let height = look
+            .percent
+            .as_ref()
+            .map_or(0.0, |percent| percent.height.ceil())
+            .max(case_height);
+        let left = look.percent_width.ceil();
+        let top = ((height - case_height) / 2.0).round();
+        let cap_top = top + ((case_height - cap_height) / 2.0).round();
+        let right = left + width;
+        Self {
+            space: px(style::BATTERY_SPACE),
+            height,
+            line,
+            radius: style::BATTERY_RADIUS * scale,
+            inset: line + px(style::BATTERY_INSET) - 1.0,
+            case: RectF {
+                left,
+                top,
+                right,
+                bottom: top + case_height,
+            },
+            // Reaches under the case's edge, so only its outer end shows as round.
+            cap: RectF {
+                left: right - cap_width,
+                top: cap_top,
+                right: right + cap_width,
+                bottom: cap_top + cap_height,
+            },
+        }
+    }
+
+    /// The case, smaller by `inset` on every side.
+    fn within(&self, inset: f32) -> RectF {
+        RectF {
+            left: self.case.left + inset,
+            top: self.case.top + inset,
+            right: self.case.right - inset,
+            bottom: self.case.bottom - inset,
+        }
+    }
+
+    /// The whole height between two edges.
+    fn strip(&self, left: f32, right: f32) -> RectF {
+        RectF {
+            left,
+            top: 0.0,
+            right,
+            bottom: self.height,
+        }
+    }
+
+    /// The sign in the case reads on both sides of the charge's edge: dark over the charge,
+    /// light over the empty part.
+    fn draw(&self, canvas: &mut Canvas<'_>, look: &BatteryLook) -> platform::Result<()> {
+        let centered = |text: &Text| ((self.height - text.height) / 2.0).round();
+        if let Some(percent) = &look.percent {
+            let space = look.percent_width - self.space - percent.width;
+            canvas.draw_text(percent, space.round(), centered(percent), style::TEXT_COLOR)?;
+        }
+        let case = Paint::Solid(style::BATTERY_CASE);
+        let half = self.line / 2.0;
+        canvas.stroke_round_rect(self.within(half), self.radius - half, self.line, case)?;
+        canvas.clipped(self.strip(self.case.right, self.cap.right), |canvas| {
+            canvas.fill_round_rect(self.cap, self.cap.right - self.case.right, case)
+        })?;
+        let sign = |canvas: &mut Canvas<'_>, ink| match &look.sign {
+            Some(sign) => {
+                let x = (self.case.left + self.case.right - sign.width) / 2.0;
+                canvas.draw_text(sign, x.round(), centered(sign), ink)
+            }
+            None => Ok(()),
+        };
+        let inside = self.within(self.inset);
+        let edge = (inside.left + (inside.right - inside.left) * look.charge).round();
+        canvas.clipped(self.strip(0.0, edge), |canvas| {
+            let radius = (self.radius - self.inset).max(1.0);
+            canvas.fill_round_rect(inside, radius, Paint::Solid(look.fill))?;
+            sign(canvas, style::BATTERY_INK)
+        })?;
+        canvas.clipped(self.strip(edge, self.case.right), |canvas| {
+            sign(canvas, style::TEXT_COLOR)
+        })
+    }
 }
 
 impl Popup {

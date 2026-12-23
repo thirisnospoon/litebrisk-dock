@@ -71,3 +71,10 @@ one fixed argument and the supervisor's environment. Nothing from outside choose
 or the arguments. The mutex name is in the session-local namespace, so another session
 cannot block this one; a program in the same session that squats on the name only stops the
 dock from starting, which it could do in simpler ways.
+
+## Later
+
+ADR 0014 gives the supervisor a second job: on the dock's request it starts another dock from
+the updated executable, watches both until the new one has taken over, and puts the previous
+executable back if that fails. For this its hidden window also takes one message, a number with
+no payload, from any program of the same user; the most it can cause is a restart of the dock.

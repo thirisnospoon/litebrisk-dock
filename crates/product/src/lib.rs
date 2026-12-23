@@ -13,13 +13,32 @@ pub const DATA_FOLDER: &str = NAME;
 pub const DATA_VARIABLE: &str = "LITEBRISK_DOCK_DATA";
 /// The single-instance lock, in the session's namespace.
 pub const INSTANCE_LOCK: &str = NAME;
+/// Held by a setup while it replaces files.
+pub const SETUP_LOCK: &str = "Litebrisk Dock Setup";
 /// The task that starts the dock at sign-in.
 pub const AUTOSTART_TASK: &str = NAME;
 /// The argument that puts the taskbar back and exits.
 pub const RESTORE_TASKBAR: &str = "--restore-taskbar";
+/// The argument of the setup that installs next to a running dock, and of the dock that takes
+/// over from it.
+pub const BESIDE: &str = "--beside";
+/// The names an update gives the programs it replaced, after the executable's.
+pub const OLD: &str = "old";
+pub const OLDER: &str = "older";
+/// Values in the entry in Windows' list of installed apps.
+pub const VERSION: &str = "DisplayVersion";
+pub const PREVIOUS_VERSION: &str = "PreviousVersion";
 /// Window classes, one per kind of window.
 pub const DOCK_CLASS: &str = "LitebriskDock";
 pub const LAUNCHPAD_CLASS: &str = "LitebriskDockPrograms";
+pub const SWITCHER_CLASS: &str = "LitebriskDockSwitcher";
 pub const SESSION_CLASS: &str = "LitebriskDockSession";
 pub const TITLE: &str = NAME;
 pub const LAUNCHPAD_TITLE: &str = "Programs";
+pub const SWITCHER_TITLE: &str = "Open windows";
+
+/// The entry in Windows' list of installed apps, under the user's registry.
+#[must_use]
+pub fn installed_apps_key() -> String {
+    format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{NAME}")
+}

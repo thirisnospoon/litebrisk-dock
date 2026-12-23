@@ -38,9 +38,9 @@ const VK_NEXT: u16 = 0x22;
 const VK_END: u16 = 0x23;
 const VK_HOME: u16 = 0x24;
 const VK_LEFT: u16 = 0x25;
-const VK_UP: u16 = 0x26;
+pub(super) const VK_UP: u16 = 0x26;
 const VK_RIGHT: u16 = 0x27;
-const VK_DOWN: u16 = 0x28;
+pub(super) const VK_DOWN: u16 = 0x28;
 const VK_APPS: u16 = 0x5D;
 const VK_F2: u16 = 0x71;
 
@@ -108,7 +108,7 @@ pub(super) struct View {
 
     pub(super) main: Board,
     /// The place in the order of each tile of the grid; empty while it shows a search.
-    pub(super) places: Vec<usize>,
+    pub(super) places: Vec<Option<usize>>,
     dots: Dots,
     search: Field,
     query: Line,
@@ -352,6 +352,18 @@ impl View {
                 "launchpad: {} icons could not be loaded",
                 self.without_icon
             ));
+        }
+    }
+
+    /// Before the window goes: gives the focus to the window that had it, or to the desktop
+    /// when that is gone or on another one, unless a program has taken it already.
+    pub(super) fn pass_focus(&self, window: WindowRef) {
+        if apps::foreground() != window.id() {
+            return;
+        }
+        match self.previous {
+            Some(previous) if apps::is_user_window(previous) => apps::activate(previous),
+            _ => apps::focus_desktop(),
         }
     }
 
@@ -678,7 +690,10 @@ impl View {
         let (cells, places) = if !self.library.is_ready() {
             (Vec::new(), Vec::new())
         } else if self.query.is_empty() {
-            self.library.cells(sizes)
+            // A folder open over the grid is what the tile is dragged in.
+            let dragging = self.drag.is_some() && self.open_folder().is_none();
+            self.library
+                .cells(sizes, self.main.grid.per_page(), dragging)
         } else {
             (self.library.found(self.query.text(), sizes), Vec::new())
         };
@@ -692,7 +707,7 @@ impl View {
             Some("Loading programs")
         };
         self.places = places;
-        let hidden = hidden.and_then(|at| self.places.iter().position(|place| *place == at));
+        let hidden = hidden.and_then(|at| self.tile_of(at));
         let shown = self
             .main
             .set(cells, hidden)
@@ -703,6 +718,11 @@ impl View {
             self.main.select(Some(0));
         }
         self.show_dots();
+    }
+
+    /// The tile of the entry at `place` in the order.
+    pub(super) fn tile_of(&self, place: usize) -> Option<usize> {
+        self.places.iter().position(|at| *at == Some(place))
     }
 
     fn show_note(&self, text: Option<&str>) -> platform::Result<()> {
@@ -875,11 +895,12 @@ impl View {
                 self.close(window, false);
             }
             CellId::Folder(_) => self.show_folder(index),
+            CellId::Blank(_) => {}
         }
     }
 
     fn show_folder(&mut self, tile: usize) {
-        let Some(&place) = self.places.get(tile) else {
+        let Some(&Some(place)) = self.places.get(tile) else {
             return;
         };
         let Some(name) = self
@@ -1063,15 +1084,12 @@ impl View {
     /// Moves the choice with an arrow key; the first press chooses the page's first tile.
     fn step(&mut self, across: i32, down: i32) {
         let board = self.board().0;
-        let count = board.len();
-        if count == 0 {
+        if board.len() == 0 {
             return;
         }
         let page = board.page();
         let next = match board.selected() {
-            Some(from) if board.grid.page_of(from) == page => {
-                board.grid.step(from, across, down, count)
-            }
+            Some(from) if board.grid.page_of(from) == page => board.step(from, across, down),
             _ => page * board.grid.per_page(),
         };
         board.select(Some(next));

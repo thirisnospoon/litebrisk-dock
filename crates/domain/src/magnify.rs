@@ -22,6 +22,8 @@ pub struct Metrics {
     pub max_scale: f32,
     /// How many slots away from the pointer an icon still grows. More than 0.
     pub reach: f32,
+    /// Room before the last icon, in slots, that sets it apart from the others; 0 for none.
+    pub apart: f32,
 }
 
 impl Metrics {
@@ -37,7 +39,10 @@ impl Metrics {
         if count == 0 {
             return 2.0 * self.padding;
         }
-        2.0 * self.padding + count as f32 * self.icon + (count - 1) as f32 * self.gap
+        2.0 * self.padding
+            + count as f32 * self.icon
+            + (count - 1) as f32 * self.gap
+            + self.apart * self.pitch()
     }
 
     /// The farthest any part of the dock reaches from its resting centre while magnified,
@@ -192,6 +197,7 @@ mod tests {
         padding: 8.0,
         max_scale: 1.75,
         reach: 2.5,
+        apart: 0.0,
     };
 
     fn laid_out(count: usize, hover: Option<Hover>) -> Layout {

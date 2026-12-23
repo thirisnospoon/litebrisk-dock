@@ -32,7 +32,13 @@ pub(crate) enum Control {
     Magnification,
     MagnifiedSize,
     BottomMargin,
+    RecycleBin,
+    BatteryPercent,
+    WindowsKey,
+    AltTab,
     Autostart,
+    CheckUpdates,
+    IdleUpdates,
 }
 
 /// The values a slider takes: every whole number in the range.
@@ -52,13 +58,19 @@ pub(crate) struct SliderDrag {
 }
 
 impl Control {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Back,
         Self::IconSize,
         Self::Magnification,
         Self::MagnifiedSize,
         Self::BottomMargin,
+        Self::RecycleBin,
+        Self::BatteryPercent,
+        Self::WindowsKey,
+        Self::AltTab,
         Self::Autostart,
+        Self::CheckUpdates,
+        Self::IdleUpdates,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -68,7 +80,13 @@ impl Control {
             Self::Magnification => "Magnification",
             Self::MagnifiedSize => "Magnified size",
             Self::BottomMargin => "Space below",
+            Self::RecycleBin => "Recycle Bin",
+            Self::BatteryPercent => "Battery percentage",
+            Self::WindowsKey => "Win key opens launchpad",
+            Self::AltTab => "Alt+Tab with live pictures",
             Self::Autostart => "Start at sign-in",
+            Self::CheckUpdates => "Check for updates",
+            Self::IdleUpdates => "Install updates when idle",
         }
     }
 
@@ -78,7 +96,15 @@ impl Control {
             Self::IconSize => ICON_SIZES,
             Self::MagnifiedSize => MAGNIFIED_SIZES,
             Self::BottomMargin => BOTTOM_MARGINS,
-            Self::Back | Self::Magnification | Self::Autostart => return None,
+            Self::Back
+            | Self::Magnification
+            | Self::RecycleBin
+            | Self::BatteryPercent
+            | Self::WindowsKey
+            | Self::AltTab
+            | Self::Autostart
+            | Self::CheckUpdates
+            | Self::IdleUpdates => return None,
         };
         Some(Steps { range })
     }
@@ -94,7 +120,14 @@ impl Control {
     fn height(self) -> f32 {
         match self {
             Self::Back => HEADER,
-            Self::Magnification | Self::Autostart => TOGGLE_ROW,
+            Self::Magnification
+            | Self::RecycleBin
+            | Self::BatteryPercent
+            | Self::WindowsKey
+            | Self::AltTab
+            | Self::Autostart
+            | Self::CheckUpdates
+            | Self::IdleUpdates => TOGGLE_ROW,
             Self::IconSize | Self::MagnifiedSize | Self::BottomMargin => SLIDER_ROW,
         }
     }
@@ -172,7 +205,7 @@ mod tests {
             assert_eq!(pair[0].span().1, pair[1].span().0);
         }
         assert_eq!(Control::Back.top(), OVERFLOW_PADDING);
-        assert_eq!(height(), Control::Autostart.span().1 + OVERFLOW_PADDING);
+        assert_eq!(height(), Control::IdleUpdates.span().1 + OVERFLOW_PADDING);
     }
 
     #[test]
@@ -226,6 +259,7 @@ mod tests {
     fn toggles_and_the_header_are_not_sliders() {
         assert_eq!(Control::Back.steps(), None);
         assert_eq!(Control::Magnification.steps(), None);
+        assert_eq!(Control::WindowsKey.steps(), None);
         assert_eq!(Control::Autostart.steps(), None);
         assert_eq!(Control::MagnifiedSize.format(170), "170%");
         assert_eq!(Control::BottomMargin.format(6), "6 px");

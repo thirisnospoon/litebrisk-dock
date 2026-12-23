@@ -242,6 +242,12 @@ impl Child {
         // otherwise; callers wait on the handle first.
         (code != STILL_ACTIVE).then_some(code)
     }
+
+    /// Ends the child at once.
+    pub fn kill(&self) {
+        // SAFETY: the handle has terminate access; a child that has ended makes it fail.
+        let _ = unsafe { TerminateProcess(self.process.raw(), 1) };
+    }
 }
 
 /// The path of the running program.
@@ -301,16 +307,16 @@ impl Drop for HandleList<'_> {
 /// What ended a [`wait`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wake {
-    /// The child ended.
-    ChildExited,
+    /// The child at this index ended.
+    ChildExited(usize),
     /// A message arrived for this thread.
     Message,
     TimedOut,
 }
 
-/// Sleeps until `child` ends, a message arrives for this thread, or `timeout` passes.
-pub fn wait(child: Option<&Child>, timeout: Option<Duration>) -> Wake {
-    let handles: Vec<_> = child.iter().map(|c| c.process.raw()).collect();
+/// Sleeps until one of `children` ends, a message arrives for this thread, or `timeout` passes.
+pub fn wait(children: &[&Child], timeout: Option<Duration>) -> Wake {
+    let handles: Vec<_> = children.iter().map(|c| c.process.raw()).collect();
     let millis = timeout.map_or(INFINITE, |t| {
         u32::try_from(t.as_millis()).unwrap_or(INFINITE - 1)
     });
@@ -323,7 +329,7 @@ pub fn wait(child: Option<&Child>, timeout: Option<Duration>) -> Wake {
     if result == WAIT_TIMEOUT {
         Wake::TimedOut
     } else if index < handles.len() {
-        Wake::ChildExited
+        Wake::ChildExited(index)
     } else {
         // The message slot, and also a failed wait: both send the caller back to pumping, which
         // keeps it responsive either way.

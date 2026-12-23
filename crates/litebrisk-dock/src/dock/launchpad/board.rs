@@ -20,6 +20,8 @@ pub(super) enum CellId {
     App(String),
     /// By its first program: folders have no id, and may have the same name.
     Folder(String),
+    /// The room left at the end of a page, by its place on the board.
+    Blank(usize),
 }
 
 /// What a tile shows.
@@ -29,6 +31,20 @@ pub(super) struct Cell {
     pub(super) label: String,
     /// The program's icon, or the first few of a folder.
     pub(super) icons: Vec<Key>,
+}
+
+impl Cell {
+    pub(super) fn blank(place: usize) -> Self {
+        Self {
+            id: CellId::Blank(place),
+            label: String::new(),
+            icons: Vec::new(),
+        }
+    }
+
+    pub(super) fn is_blank(&self) -> bool {
+        matches!(self.id, CellId::Blank(_))
+    }
 }
 
 /// What tiles are drawn with.
@@ -96,6 +112,7 @@ impl Kit {
         );
         let mut icons = Vec::with_capacity(cell.icons.len());
         match cell.id {
+            CellId::Blank(_) => {}
             CellId::App(_) => {
                 for key in &cell.icons {
                     let child = put(left, top)?;
@@ -262,6 +279,32 @@ impl Board {
         self.tiles.get(index).map(|tile| &tile.cell)
     }
 
+    /// Whether there is a tile at `index`, not the room left on a page.
+    pub(super) fn is_taken(&self, index: usize) -> bool {
+        self.cell(index).is_some_and(|cell| !cell.is_blank())
+    }
+
+    /// The tile an arrow key leads to from the one at `from`, over the room left on a page.
+    pub(super) fn step(&self, from: usize, across: i32, down: i32) -> usize {
+        let grid = &self.grid;
+        let next = grid.step(from, across, down, self.len());
+        if self.is_taken(next) {
+            return next;
+        }
+        let page = grid.page_of(next);
+        let first = page * grid.per_page();
+        let last = (first..next).rev().find(|&index| self.is_taken(index));
+        match last {
+            Some(last) if page != grid.page_of(from) => last,
+            _ if across > 0 => {
+                let beside = first + grid.per_page();
+                if self.is_taken(beside) { beside } else { from }
+            }
+            Some(last) if last / grid.columns > from / grid.columns => last,
+            _ => from,
+        }
+    }
+
     pub(super) fn page(&self) -> usize {
         self.page
     }
@@ -361,7 +404,7 @@ impl Board {
     /// The tile under a point of the view: on its icon or name, not the space around them.
     pub(super) fn tile_at(&self, x: f32, y: f32, scale: f32) -> Option<usize> {
         let (index, _) = self.grid.index_at(x, y, self.page)?;
-        if index >= self.tiles.len() {
+        if !self.is_taken(index) {
             return None;
         }
         let (cx, cy) = self.grid.center(index);
@@ -525,7 +568,7 @@ impl Board {
                 }
                 continue;
             }
-            if tile.visual.is_some() {
+            if tile.visual.is_some() || tile.cell.is_blank() {
                 continue;
             }
             if (away == 1 && !still) || Instant::now() >= until {

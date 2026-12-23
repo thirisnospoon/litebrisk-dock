@@ -187,11 +187,11 @@ impl Dock {
         true
     }
 
-    /// Every item but the launchpad's can be carried.
+    /// Every item but the launchpad's and the recycle bin can be carried.
     pub(super) fn can_carry(&self, index: usize) -> bool {
         self.items
             .get(index)
-            .is_some_and(|item| item.kind != Kind::Launchpad)
+            .is_some_and(|item| matches!(item.kind, Kind::Pin(_) | Kind::Running))
     }
 
     /// Follows the pointer, and opens the place the icon would go to.
@@ -223,15 +223,15 @@ impl Dock {
         let background = geometry.window.height() as f32 - geometry.background_top;
         if is_off(&geometry.metrics, geometry.scale, background, start, above) {
             return match self.items.get(from) {
-                // Still running, it follows everything else.
+                // Still running, it follows the other programs.
                 Some(item) if matches!(item.kind, Kind::Pin(_)) => {
-                    Drop::Unpin(item.running().then_some(self.row.len()))
+                    Drop::Unpin(item.running().then_some(self.programs_end(self.row.len())))
                 }
                 // A running app cannot be taken off; it stays where it was.
                 _ => Drop::At(from),
             };
         }
-        // The launchpad keeps the first place.
+        // The launchpad keeps the first place, and the recycle bin the last.
         Drop::At(row::place_at(&geometry.metrics, self.items.len(), x).max(1))
     }
 
@@ -254,7 +254,7 @@ impl Dock {
     }
 
     /// Puts the icon back where it was taken from.
-    fn put_back(&mut self, window: WindowRef) {
+    pub(super) fn put_back(&mut self, window: WindowRef) {
         if let Some(carry) = self.carry.take()
             && let Some(name) = self.items.get(carry.from).map(|item| item.name.clone())
         {
@@ -300,11 +300,11 @@ impl Dock {
         self.carry.is_some() || self.flight.is_some()
     }
 
-    /// The room an icon in the air needs above the dock's background, in DIPs: up to just
-    /// below the top of the screen, as a window that covers all of it counts as full screen.
+    /// The room an icon in the air needs above the dock's background, in DIPs: all there is,
+    /// which `Geometry` keeps just short of the top of the screen.
     pub(super) fn carry_room(&self, height: i32, scale: f32) -> f32 {
         if self.is_carrying() {
-            ((height - self.geometry.reserve) as f32 / scale - style::TOP_ROOM).max(0.0)
+            height as f32 / scale
         } else {
             0.0
         }
@@ -449,6 +449,7 @@ mod tests {
             padding: 7.0,
             max_scale: 3.0,
             reach: 2.6,
+            apart: 0.0,
         };
         // Taken low on the icon: an icon's length above the background, at 125%.
         assert!(!is_off(&metrics, 1.25, 70.0, 30.0, 119.0));

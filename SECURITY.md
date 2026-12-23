@@ -12,6 +12,7 @@ Only the latest release is supported.
 
 In scope: the dock and its supervisor, the setup and uninstaller, how they hide and restore
 the Windows taskbar, how the dock launches pinned items, reads and closes other programs'
-windows, the task that starts it at sign-in, and the files it keeps in its data folder.
+windows, the task that starts it at sign-in, how it checks
+and installs updates, and the files it keeps in its data folder.
 
 Out of scope: Explorer, the shell and the programs the dock launches.

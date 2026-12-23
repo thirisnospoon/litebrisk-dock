@@ -4,6 +4,12 @@ Icon size, magnification and the space below the dock are set in the dock itself
 hidden icons with the arrow next to the clock and click Dock settings. The dock changes
 while a slider is dragged, and the change is saved when it is let go.
 
+Win key opens launchpad is on by default. Off, the Windows key opens the Start menu.
+
+Alt+Tab with live pictures is off by default. On, the dock shows its own switcher in place of
+Windows'. It listens to the keyboard for that, and does not while a full-screen program is in
+front; `docs/adr/0013-alt-tab.md` says what it reads.
+
 Start at sign-in is there too, off by default. It adds a task for your user to Task
 Scheduler, which starts the dock sooner than Windows' startup apps. The task names the
 executable where it is now: after moving the executable, turn the switch on again.
@@ -18,6 +24,12 @@ dock closed:
   "magnification": true,
   "magnified_size": 170,
   "bottom_margin": 6,
+  "recycle_bin": true,
+  "battery_percent": true,
+  "windows_key": true,
+  "alt_tab": false,
+  "check_updates": false,
+  "idle_updates": false,
   "monitor": "\\\\?\\DISPLAY#DEL4321#5&1a2b3c4d&0&UID256#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}",
   "monitors": {
     "\\\\?\\DISPLAY#DEL4321#5&1a2b3c4d&0&UID256#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}": {
@@ -35,6 +47,13 @@ dock closed:
 | `magnification` | Whether icons grow under the pointer | `true` |
 | `magnified_size` | How large the icon under the pointer grows, 120 to 250, in percent | 170 |
 | `bottom_margin` | Space between the dock and the bottom of the screen, 0 to 24, in pixels at 100% scale | 6 |
+| `recycle_bin` | Whether the recycle bin is at the end of the dock | `true` |
+| `battery_percent` | Whether the charge is shown in percent next to the battery | `true` |
+| `windows_key` | Whether the Windows key pressed alone opens the launchpad | `true` |
+| `alt_tab` | Whether the dock shows its own switcher for Alt+Tab | `false` |
+| `check_updates` | Whether the dock asks GitHub once a day for a newer version | `false` |
+| `idle_updates` | Whether a newer version is installed by itself after five minutes without input; needs `check_updates` | `false` |
+| `skip_update` | The version that is not offered: skipped in the menu, or one that did not start | absent |
 | `monitor` | The monitor the dock is on, by id; the primary one when absent or not connected | absent |
 | `monitors` | `icon_size` and `magnification` for one monitor, by id, over the values above; Dock settings changes the monitor's own value when it has one | none |
 | `tray_shown` | Tray icons kept next to the clock, in order; set by dragging them | none |
@@ -51,6 +70,7 @@ folder.
 |---|---|
 | `launchpad.json` | The launchpad's order and folders, written when you change them; delete it to go back to alphabetical order |
 | `launchpad.cache` | The programs and icons the launchpad last showed, at most 48 MB; safe to delete |
+| `dock.cache` | The pins' icons as last seen, for the dock's first picture; safe to delete |
 | `settings.json` | pins and options |
 | `taskbar.json` | the taskbar's state from before the dock hid it; exists while the dock runs, and between sessions when the dock starts at sign-in |
 | `logs\dock.log`, `logs\supervisor.log` | problems and start and exit times, rotated at 1 MB; no file names or other personal data |

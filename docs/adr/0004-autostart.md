@@ -43,8 +43,14 @@ to close. It is handled as Exit.
 
 ### Starting before Explorer
 
+The shell takes seconds to give an icon right after sign-in, so the dock keeps its pins' icons
+in `dock.cache` and shows with them at once; the shell's own replace them when they come. The
+first picture waits for the list of open windows for up to 80 ms, and the notification area has
+its places for the network, the sound and the battery from the start, so nothing moves after
+the dock appears except for programs that start later.
+
 The task starts the dock before Explorer has a taskbar. The dock shows itself, then looks
-for the taskbar every 100 ms for up to a minute, and again after each `TaskbarCreated`. The
+for the taskbar every 25 ms for up to a minute, and again after each `TaskbarCreated`. The
 message alone is not enough: it can come before Explorer has registered its shell window, by
 which the dock recognizes it. When the taskbar is there the dock registers its appbar, hides
 the taskbar, and only then creates the window that receives tray icons: a `Shell_TrayWnd`

@@ -16,3 +16,4 @@ platform.workspace = true
 product.workspace = true
 serde_json.workspace = true
 setup.workspace = true
+update.workspace = true

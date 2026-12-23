@@ -2,6 +2,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod changeover;
 mod dock;
 mod product;
 mod supervisor;
@@ -21,7 +22,8 @@ fn main() -> ExitCode {
         .as_slice()
     {
         [] => supervisor::run(),
-        ["--dock"] => dock::run(),
+        ["--dock"] => dock::run(false),
+        ["--dock", product::BESIDE] => dock::run(true),
         [dock::ICONS] => dock::run_icons(),
         [product::RESTORE_TASKBAR] => taskbar::run_restore(),
         // A GUI program has no console to print usage to; the exit code says it.

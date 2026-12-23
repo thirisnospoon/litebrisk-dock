@@ -1,20 +1,29 @@
 //! Keyboard layouts: the one the user types with, the ones installed, and switching between
-//! them for the window in front.
+//! them for the window in front. And the Windows key, told apart from every other key.
 //!
 //! Windows gives the layout per thread. The one that counts is the thread of the window in
 //! front, where typing goes; with Windows' default setting of one input method for all apps
 //! every thread follows it.
 
+use std::time::Duration;
+
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Globalization::{
     GetLocaleInfoEx, LCIDToLocaleName, LOCALE_SISO639LANGNAME, LOCALE_SLOCALIZEDDISPLAYNAME,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList, HKL};
+use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetKeyboardLayout, GetKeyboardLayoutList, GetLastInputInfo, HKL, INPUT,
+    INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, LASTINPUTINFO,
+    SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+};
 use windows::Win32::UI::Input::{
-    RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE, RegisterRawInputDevices,
+    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RAWKEYBOARD, RID_INPUT,
+    RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEKEYBOARD, RegisterRawInputDevices,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, WM_INPUTLANGCHANGEREQUEST,
+    GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, RI_KEY_BREAK,
+    WM_INPUTLANGCHANGEREQUEST,
 };
 use windows::core::PCWSTR;
 
@@ -22,6 +31,22 @@ use crate::apps::WindowId;
 use crate::error::Context;
 use crate::window::WindowRef;
 use crate::{Error, Result};
+
+/// How long nobody has used the keyboard, the mouse or another input device.
+#[must_use]
+pub fn idle_time() -> Duration {
+    let mut last = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: `last` has its size set and is a valid out pointer.
+    if !unsafe { GetLastInputInfo(&mut last) }.as_bool() {
+        return Duration::ZERO;
+    }
+    // SAFETY: no arguments. Both count milliseconds and wrap around together.
+    let now = unsafe { GetTickCount() };
+    Duration::from_millis(u64::from(now.wrapping_sub(last.dwTime)))
+}
 
 /// Far more layouts than anyone installs.
 const MAX_LAYOUTS: usize = 64;
@@ -135,7 +160,7 @@ pub fn switch(window: WindowId, layout: KeyboardLayout) -> bool {
 ///
 /// Windows sends other programs nothing when the layout changes: not through the shell hook,
 /// a WinEvent or the text services. Every way to change it from the keyboard ends with a key,
-/// so a key is the hint to read the layout again. The key itself is never asked for.
+/// so a key is the hint to read the layout again. Of the key itself only [`KeyUse`] is known.
 #[derive(Debug)]
 pub struct KeyWatch(());
 
@@ -173,6 +198,82 @@ fn register(device: RAWINPUTDEVICE) -> windows::core::Result<()> {
     unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) }
 }
 
+/// What is told of a key used in some program: whether it is a Windows key, and no more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyUse {
+    WindowsDown,
+    WindowsUp,
+    OtherDown,
+    OtherUp,
+}
+
+/// A key code Windows leaves unassigned and no keyboard sends.
+const NO_KEY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+/// Stands in raw input for a part of a longer key sequence, not for a key.
+const SEQUENCE_PART: u16 = 0xFF;
+
+/// Reads the message `WM_INPUT` leads to with its `lparam`. `None` for one that is no key.
+pub(crate) fn key_use(lparam: LPARAM) -> Option<KeyUse> {
+    let mut input = RAWINPUT::default();
+    let mut size = size_of::<RAWINPUT>() as u32;
+    // SAFETY: the buffer is writable for the size given; a handle that is not raw input makes
+    // the call fail.
+    let read = unsafe {
+        GetRawInputData(
+            HRAWINPUT(lparam.0 as *mut _),
+            RID_INPUT,
+            Some((&raw mut input).cast()),
+            &raw mut size,
+            size_of::<RAWINPUTHEADER>() as u32,
+        )
+    };
+    if read == 0 || read == u32::MAX || input.header.dwType != RIM_TYPEKEYBOARD.0 {
+        return None;
+    }
+    // SAFETY: the type says that the keyboard's member was written.
+    classify(unsafe { &input.data.keyboard })
+}
+
+fn classify(key: &RAWKEYBOARD) -> Option<KeyUse> {
+    let up = u32::from(key.Flags) & RI_KEY_BREAK != 0;
+    match VIRTUAL_KEY(key.VKey) {
+        NO_KEY | VIRTUAL_KEY(SEQUENCE_PART) => None,
+        VK_LWIN | VK_RWIN if up => Some(KeyUse::WindowsUp),
+        VK_LWIN | VK_RWIN => Some(KeyUse::WindowsDown),
+        _ if up => Some(KeyUse::OtherUp),
+        _ => Some(KeyUse::OtherDown),
+    }
+}
+
+/// Whether Ctrl, Alt or Shift is held.
+#[must_use]
+pub fn modifier_held() -> bool {
+    [VK_CONTROL, VK_MENU, VK_SHIFT].into_iter().any(|key| {
+        // SAFETY: a plain value. The sign bit says that the key is down.
+        unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 }
+    })
+}
+
+/// Sends a key that means nothing (ADR 0010). While a Windows key is held it makes a
+/// combination of it, so letting go does not open the Start menu; and having sent input,
+/// this process may take the focus. Returns whether it was sent.
+pub fn send_no_key() -> bool {
+    let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: NO_KEY,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let press = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+    // SAFETY: initialized keyboard inputs of the size given.
+    let sent = unsafe { SendInput(&press, size_of::<INPUT>() as i32) };
+    sent as usize == press.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +285,29 @@ mod tests {
         let name = current().short_name().unwrap();
         assert_eq!(name.chars().count(), 2, "{name}");
         assert!(installed[0].display_name().is_some());
+    }
+
+    #[test]
+    fn only_the_windows_key_is_told_apart() {
+        let used = |key: VIRTUAL_KEY, flags: u32| {
+            classify(&RAWKEYBOARD {
+                VKey: key.0,
+                Flags: flags as u16,
+                ..Default::default()
+            })
+        };
+        // The Windows keys come with a prefix (`RI_KEY_E0`, 2).
+        assert_eq!(used(VK_LWIN, 2), Some(KeyUse::WindowsDown));
+        assert_eq!(used(VK_RWIN, 2 | RI_KEY_BREAK), Some(KeyUse::WindowsUp));
+        assert_eq!(used(VK_SHIFT, 0), Some(KeyUse::OtherDown));
+        assert_eq!(used(VIRTUAL_KEY(0x41), RI_KEY_BREAK), Some(KeyUse::OtherUp));
+        assert_eq!(used(NO_KEY, 0), None);
+        assert_eq!(used(VIRTUAL_KEY(SEQUENCE_PART), 0), None);
+    }
+
+    #[test]
+    fn a_message_that_leads_nowhere_is_no_key() {
+        assert_eq!(key_use(LPARAM(0)), None);
     }
 
     #[test]

@@ -13,6 +13,7 @@ domain.workspace = true
 platform.workspace = true
 product.workspace = true
 store.workspace = true
+update.workspace = true
 
 [build-dependencies]
 embed-resource.workspace = true

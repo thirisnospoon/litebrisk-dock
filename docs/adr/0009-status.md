@@ -9,9 +9,9 @@ network. Each is read when Windows says it changed; nothing is polled.
 
 ### Battery and power mode
 
-The battery is a case filled as far as the charge, with the number inside. It is green with
-a bolt while plugged in, yellow with a leaf in battery saver and red from 20% down. The
-number is the one Windows gives; the time left is Windows' own estimate, shown as "about", and left out when Windows has none.
+The battery is the charge in percent and a case filled as far. The fill is green with a bolt
+while plugged in, yellow with a leaf in battery saver, red from 20% down and white otherwise.
+The number is the one Windows gives; the time left is Windows' own estimate, shown as "about", and left out when Windows has none.
 Between two percents, or with a charger that comes and goes, Windows gives both numbers in
 turn every few seconds. So one percent back from the last step is not shown until the charge
 goes further that way.
@@ -36,9 +36,22 @@ power settings.
 
 ### Sound and network
 
-One button shows both, as on the taskbar, and opens quick settings. The wheel over it changes
-the volume by 2% a notch; a right click offers Mute and links to the sound and network
-settings.
+Each has a button of its own, and a third one opens quick settings. All signs have places of
+the same width, taken from the start, so the area does not change its shape when one of them
+does.
+
+- The network opens Windows' list of networks (`ms-availablenetworks:`), and with the right
+  button a link to the network settings.
+- The sound opens the dock's own menu: a slider for the volume with a button beside it that
+  mutes, under "Mixer" a slider for each program with sound (eight at most, those playing
+  first), and a link to the sound settings. The wheel over the area's button changes the volume
+  by 2% a notch. The sound page of quick settings has no address that could be opened, and
+  Windows' mixer is two clicks into its settings.
+- The programs are the audio sessions of the output device, by executable: a program with
+  several streams has one slider, which sets them all. They are read when the menu opens; a
+  program that starts playing later is in it the next time. While a slider is dragged one
+  change is on its way at a time and only the latest waits.
+- The speaker always shows all its waves, those above the volume faintly.
 
 - Sound is the default output device's endpoint volume in Core Audio. Its callbacks (the
   volume, and which device is the default) queue one read on the shell thread, however many
@@ -52,8 +65,10 @@ settings.
 
 ## Alternatives rejected
 
-- **Three buttons, each with a panel of its own.** Quick settings already has the Wi-Fi list,
-  the output devices and the slider, and keeps up with Windows.
+- **One button for both, as on the taskbar.** It was so at first: a click meant for one of
+  them opened everything, and the signs moved as the speaker's width changed.
+- **A list of networks of the dock's own.** Windows' list opens by its address, and connecting
+  needs passwords, which are not the dock's to ask for.
 - **The WinRT connectivity and power classes.** They add an activation factory and an event
   registration per class for the same facts.
 - **Switching power plans.** Windows 11 ships one plan, and custom plans hide the modes.
@@ -62,9 +77,9 @@ settings.
 
 - No output device: the sound shows as muted with "No sound device". The device callback
   brings it back.
-- The audio service is not running when the dock starts: the sound is left out until the next
-  start of the dock.
-- The network state cannot be read: the button falls back to the quick settings icon.
+- The audio service is not running when the dock starts: the speaker shows faintly until
+  the next start of the dock.
+- The network state cannot be read: the sign shows faintly.
 - The battery is not known to Windows, as for a moment after waking: it is left out until
   the next message.
 - The power source changes while the menu is open: the menu closes, since its modes are for

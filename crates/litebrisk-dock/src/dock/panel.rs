@@ -1,7 +1,7 @@
 //! The notification area at the right end of the dock (ADR 0006), as pure layout: the arrow
-//! that opens the hidden icons, the icons kept shown, the keyboard layout, the network and
-//! sound, the battery and the clock, left to right; and the grid of hidden icons above the
-//! arrow.
+//! that opens the hidden icons, the icons kept shown, the keyboard layout, the network, the
+//! sound, the battery, quick settings, a newer version of the dock and the clock, left to right;
+//! and the grid of hidden icons above the arrow.
 
 use super::style;
 
@@ -14,9 +14,14 @@ pub(crate) enum Part {
     Tray(usize),
     /// The keyboard layout in use.
     Language,
-    /// The network and the sound; opens quick settings.
-    QuickSettings,
+    /// Opens Windows' list of networks.
+    Network,
+    Sound,
     Battery,
+    /// Opens Windows' panel with all of them.
+    QuickSettings,
+    /// A newer version is out.
+    Update,
     Clock,
 }
 
@@ -47,16 +52,16 @@ pub(crate) enum Entry {
 pub(crate) struct Widths {
     /// The keyboard layout's name; 0 when it is not known, and then it has no slot.
     pub(crate) language: f32,
-    /// The network's and the sound's signs together.
-    pub(crate) status: f32,
-    /// The battery's sign and charge; 0 without a battery, and then it has no slot.
+    /// The charge and the battery's sign; 0 without a battery, and then it has no slot.
     pub(crate) battery: f32,
+    /// Whether the sign of a newer version shows.
+    pub(crate) update: bool,
     pub(crate) clock: f32,
 }
 
 /// The slots for `shown` tray entries and texts `widths` wide, and the total width.
 pub(crate) fn arrange(shown: usize, widths: Widths) -> (Vec<Slot>, f32) {
-    let mut slots = Vec::with_capacity(shown + 4);
+    let mut slots = Vec::with_capacity(shown + 8);
     let mut x = style::PANEL_PADDING;
     let mut push = |part, width| {
         slots.push(Slot {
@@ -73,15 +78,17 @@ pub(crate) fn arrange(shown: usize, widths: Widths) -> (Vec<Slot>, f32) {
     if widths.language > 0.0 {
         push(
             Part::Language,
-            widths.language + 2.0 * style::LANGUAGE_PADDING,
+            widths.language + 2.0 * style::STATUS_PADDING,
         );
     }
-    push(
-        Part::QuickSettings,
-        (widths.status + 2.0 * style::STATUS_PADDING).max(style::PANEL_SLOT),
-    );
+    push(Part::Network, style::PANEL_SLOT);
+    push(Part::Sound, style::PANEL_SLOT);
     if widths.battery > 0.0 {
         push(Part::Battery, widths.battery + 2.0 * style::STATUS_PADDING);
+    }
+    push(Part::QuickSettings, style::PANEL_SLOT);
+    if widths.update {
+        push(Part::Update, style::PANEL_SLOT);
     }
     push(
         Part::Clock,
@@ -237,6 +244,8 @@ mod tests {
                 Part::Arrow,
                 Part::Tray(0),
                 Part::Tray(1),
+                Part::Network,
+                Part::Sound,
                 Part::QuickSettings,
                 Part::Clock
             ]
@@ -246,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn the_language_sits_before_quick_settings_when_known() {
+    fn the_language_sits_before_the_network_when_known() {
         let widths = Widths {
             language: 16.0,
             clock: 40.0,
@@ -260,6 +269,8 @@ mod tests {
                 Part::Arrow,
                 Part::Tray(0),
                 Part::Language,
+                Part::Network,
+                Part::Sound,
                 Part::QuickSettings,
                 Part::Clock
             ]
@@ -273,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn the_battery_sits_next_to_the_clock_when_there_is_one() {
+    fn the_battery_sits_next_to_the_sound_when_there_is_one() {
         let widths = Widths {
             battery: 50.0,
             ..clock(40.0)
@@ -282,7 +293,14 @@ mod tests {
         let parts: Vec<Part> = slots.iter().map(|s| s.part).collect();
         assert_eq!(
             parts,
-            [Part::Arrow, Part::QuickSettings, Part::Battery, Part::Clock]
+            [
+                Part::Arrow,
+                Part::Network,
+                Part::Sound,
+                Part::Battery,
+                Part::QuickSettings,
+                Part::Clock
+            ]
         );
     }
 
@@ -313,8 +331,8 @@ mod tests {
         assert_eq!(insertion(3, clock(40.0), right_of(Part::Tray(0)) - 1.0), 1);
         // Left of every icon: first.
         assert_eq!(insertion(3, clock(40.0), right_of(Part::Tray(0)) + 5.0), 0);
-        // On the quick settings button: last.
-        assert_eq!(insertion(3, clock(40.0), right_of(Part::QuickSettings)), 3);
+        // On the network: last.
+        assert_eq!(insertion(3, clock(40.0), right_of(Part::Network)), 3);
         assert_eq!(insertion(0, clock(40.0), 10.0), 0);
     }
 

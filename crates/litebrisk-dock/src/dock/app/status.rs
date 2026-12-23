@@ -3,18 +3,21 @@
 use platform::network::Network;
 use platform::power::{self, Battery, PowerMode, PowerWatch};
 use platform::signal::Signal;
-use platform::sound::Volume;
+use platform::sound::{SourceVolume, Volume};
 use platform::window::WindowRef;
 
 use super::Dock;
-use crate::dock::menu::{Command, Row};
+use crate::dock::menu::{Channel, Command, Level, Row};
 use crate::dock::panel::Part;
-use crate::dock::status::{self, Charge, Known};
-use crate::dock::style;
+use crate::dock::status::{self, Charge, Known, Sign};
 use crate::dock::worker::{Job, SoundChange};
 
 const POWER_SETTINGS: &str = "ms-settings:powersleep";
 const SOUND_SETTINGS: &str = "ms-settings:sound";
+/// Windows' own list of programs with sound.
+const MIXER_SETTINGS: &str = "ms-settings:apps-volume";
+/// The most programs the sound's menu lists.
+const MAX_SOURCES: usize = 8;
 const NETWORK_SETTINGS: &str = "ms-settings:network";
 /// How much of the range one notch of the wheel changes the volume by, as on the taskbar.
 const VOLUME_STEP: f32 = 0.02;
@@ -32,34 +35,31 @@ pub(super) struct Status {
     /// Raised when the sound or the network may have changed; `None` until they are watched.
     signals: Option<(Signal, Signal)>,
     power_watch: Option<PowerWatch>,
+    setting_level: bool,
+    /// Set once the one being set is done.
+    next_level: Option<(Channel, u8)>,
 }
 
 impl Status {
-    /// The glyphs on the quick settings button.
-    pub(super) fn signs(&self) -> Vec<&'static str> {
-        let signs: Vec<&str> = [
-            status::network_sign(&self.network),
-            status::sound_sign(&self.sound),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        if signs.is_empty() {
-            vec![style::QUICK_SETTINGS_GLYPH]
-        } else {
-            signs
-        }
+    pub(super) fn network_sign(&self) -> Sign {
+        status::network_sign(&self.network)
     }
 
-    /// The network and the sound in words, a line each.
-    pub(super) fn describe(&self) -> Vec<String> {
-        [
-            status::describe_network(&self.network),
-            status::describe_sound(&self.sound),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
+    pub(super) fn sound_sign(&self) -> Sign {
+        status::sound_sign(&self.sound)
+    }
+
+    pub(super) fn describe_network(&self) -> Option<String> {
+        status::describe_network(&self.network)
+    }
+
+    pub(super) fn describe_sound(&self) -> Option<String> {
+        status::describe_sound(&self.sound)
+    }
+
+    /// Reads the battery for the first picture.
+    pub(super) fn read_first(&mut self) {
+        (self.battery, self.charge) = self.read_battery().unzip();
     }
 
     /// The battery now and the charge to show for it. A new power source starts it anew.
@@ -159,6 +159,9 @@ impl Dock {
     ) {
         let sound = self.known(result);
         if self.notifications.status.sound != sound {
+            if let Known::Is(volume) = sound {
+                self.show_device_level(volume.percent, volume.muted);
+            }
             self.notifications.status.sound = sound;
             self.relayout(window);
             self.refresh_tip(window);
@@ -189,9 +192,9 @@ impl Dock {
         }
     }
 
-    /// The wheel turned: over the quick settings button it changes the volume.
+    /// The wheel turned: over the sound it changes the volume.
     pub(super) fn turn_volume(&mut self, window: WindowRef, turn: i32) {
-        if self.is_over(Part::QuickSettings) {
+        if self.is_over(Part::Sound) {
             // The label says what the volume is now.
             self.show_tip_now(window);
             self.change_sound(SoundChange::Volume(-(turn as f32) / NOTCH * VOLUME_STEP));
@@ -212,26 +215,102 @@ impl Dock {
         }
     }
 
-    /// The quick settings button's menu.
-    pub(super) fn quick_menu(&mut self, window: WindowRef) {
-        let now = &self.notifications.status;
-        let mut rows: Vec<Row> = now.describe().into_iter().map(Row::note).collect();
-        if let Known::Is(volume) = now.sound {
-            rows.push(Row {
-                checked: volume.muted,
-                separated: true,
-                ..Row::new(Command::Mute(!volume.muted), "Mute")
+    /// Reads the volume of each program; the sound's menu opens with the answer.
+    pub(super) fn ask_mixer(&self) {
+        if let (Some((sound, _)), Some(worker)) = (&self.notifications.status.signals, &self.worker)
+        {
+            worker.submit(Job::Mixer {
+                signal: sound.clone(),
             });
+        }
+    }
+
+    pub(super) fn mixer_answered(
+        &mut self,
+        window: WindowRef,
+        result: platform::Result<Vec<(String, SourceVolume)>>,
+    ) {
+        if self.menu_is_open() || self.is_carrying() {
+            return;
+        }
+        let sources = result.unwrap_or_else(|error| {
+            self.log.warn(format_args!("{error}"));
+            Vec::new()
+        });
+        let mut rows = Vec::new();
+        let now = &self.notifications.status;
+        if let Known::Is(volume) = now.sound {
+            let level = Level {
+                channel: Channel::Device,
+                percent: volume.percent,
+                muted: volume.muted,
+            };
+            rows.push(Row::level(level, "Volume").with_button(Command::Mute(!volume.muted)));
+        } else {
+            rows.extend(now.describe_sound().map(Row::note));
+        }
+        let more = sources.len() > MAX_SOURCES;
+        if !sources.is_empty() {
+            rows.push(Row {
+                separated: !rows.is_empty(),
+                ..Row::note("Mixer")
+            });
+        }
+        for (name, source) in sources.into_iter().take(MAX_SOURCES) {
+            let level = Level {
+                channel: Channel::Source(source.source),
+                percent: source.volume.percent,
+                muted: source.volume.muted,
+            };
+            rows.push(Row::level(level, &name));
+        }
+        if more {
+            rows.push(Row::new(Command::Settings(MIXER_SETTINGS), "More programs"));
         }
         rows.push(Row {
             separated: !rows.is_empty(),
             ..Row::new(Command::Settings(SOUND_SETTINGS), "Sound settings")
         });
-        rows.push(Row::new(
-            Command::Settings(NETWORK_SETTINGS),
-            "Network settings",
-        ));
-        self.open_part_menu(window, Part::QuickSettings, rows);
+        self.open_part_menu(window, Part::Sound, rows);
+    }
+
+    /// Sets a level of the mixer. While one is being set only the last of the next ones waits,
+    /// so the sound keeps up with a dragged slider.
+    pub(super) fn set_level(&mut self, channel: Channel, percent: u8) {
+        let now = &mut self.notifications.status;
+        if now.setting_level {
+            now.next_level = Some((channel, percent));
+            return;
+        }
+        if let (Some((sound, _)), Some(worker)) = (&now.signals, &self.worker) {
+            now.setting_level = true;
+            worker.submit(Job::Level {
+                signal: sound.clone(),
+                channel,
+                percent,
+            });
+        }
+    }
+
+    pub(super) fn level_set(&mut self, result: platform::Result<()>) {
+        if let Err(error) = result {
+            self.log.warn(format_args!("{error}"));
+        }
+        let now = &mut self.notifications.status;
+        now.setting_level = false;
+        if let Some((channel, percent)) = now.next_level.take() {
+            self.set_level(channel, percent);
+        }
+    }
+
+    pub(super) fn network_menu(&mut self, window: WindowRef) {
+        let now = &self.notifications.status;
+        let mut rows: Vec<Row> = now.describe_network().map(Row::note).into_iter().collect();
+        rows.push(Row {
+            separated: !rows.is_empty(),
+            ..Row::new(Command::Settings(NETWORK_SETTINGS), "Network settings")
+        });
+        self.open_part_menu(window, Part::Network, rows);
     }
 
     /// Reads the power mode; the battery's menu opens with the answer.

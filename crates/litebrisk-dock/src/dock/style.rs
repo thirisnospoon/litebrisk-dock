@@ -72,21 +72,25 @@ pub(crate) const TIP_ROOM: f32 = 108.0;
 /// How much an icon taken off the dock shrinks as it fades.
 pub(crate) const LEAVE_SHRINK: f32 = 0.4;
 pub(crate) const TRAY_ICON: f32 = 20.0;
-/// Room on each side of the keyboard layout's name inside its slot.
-pub(crate) const LANGUAGE_PADDING: f32 = 7.0;
-/// Room on each side of the signs of the network, the sound and the battery inside their
-/// slots, and between two of them.
-pub(crate) const STATUS_PADDING: f32 = 7.0;
-pub(crate) const STATUS_SPACE: f32 = 6.0;
-/// The battery's case and the cap at its right end, width and height; the number inside, and
-/// the room between it and the sign before it.
-pub(crate) const BATTERY: (f32, f32) = (34.0, 17.0);
-pub(crate) const BATTERY_CAP: (f32, f32) = (2.0, 6.0);
-pub(crate) const BATTERY_RADIUS: f32 = 5.0;
-pub(crate) const BATTERY_TEXT: f32 = 11.0;
-pub(crate) const BATTERY_SPACE: f32 = 1.5;
-pub(crate) const BATTERY_EMPTY: Color = Color::rgba(255, 255, 255, 0.24);
-/// The number over the charged part.
+/// Room on each side of the battery inside its slot: what a sign has in `PANEL_SLOT`, so
+/// everything in the area is the same distance apart.
+pub(crate) const STATUS_PADDING: f32 = (PANEL_SLOT - ICON_SIZE) / 2.0;
+/// The room of the line before the recycle bin, in slots, and the line's height, in icons.
+pub(crate) const DIVIDER_ROOM: f32 = 0.35;
+pub(crate) const DIVIDER_HEIGHT: f32 = 0.8;
+pub(crate) const DIVIDER_FILL: Color = Color::rgba(255, 255, 255, 0.22);
+/// What a sign could show and does not, such as the waves of a louder sound.
+pub(crate) const FAINT_COLOR: Color = Color::rgba(255, 255, 255, 0.28);
+/// The battery's case and the cap at its right end, width and height; the room between the
+/// case's line and the charge in it, and between the number and the case.
+pub(crate) const BATTERY: (f32, f32) = (25.0, 13.0);
+pub(crate) const BATTERY_CAP: (f32, f32) = (2.0, 5.0);
+pub(crate) const BATTERY_RADIUS: f32 = 4.0;
+pub(crate) const BATTERY_LINE: f32 = 1.0;
+pub(crate) const BATTERY_INSET: f32 = 2.0;
+pub(crate) const BATTERY_SPACE: f32 = 6.0;
+pub(crate) const BATTERY_CASE: Color = Color::rgba(255, 255, 255, 0.5);
+/// The sign over the charged part.
 pub(crate) const BATTERY_INK: Color = Color::rgba(24, 24, 28, 0.95);
 /// Room on each side of the clock's text inside its slot.
 pub(crate) const CLOCK_PADDING: f32 = 8.0;
@@ -94,8 +98,7 @@ pub(crate) const TEXT_FONT: &str = "Segoe UI Variable Text";
 pub(crate) const TEXT_SIZE: f32 = 12.0;
 pub(crate) const ICON_FONT: &str = "Segoe Fluent Icons";
 pub(crate) const ICON_SIZE: f32 = 16.0;
-/// Glyphs in Segoe Fluent Icons: sliders, for the quick settings button while neither the
-/// network nor the sound is known, and the chevrons of the arrow, up while the hidden icons
+/// Glyphs in Segoe Fluent Icons: sliders, for the quick settings button, and the chevrons of the arrow, up while the hidden icons
 /// are closed.
 pub(crate) const QUICK_SETTINGS_GLYPH: &str = "\u{E9E9}";
 pub(crate) const ARROW_UP_GLYPH: &str = "\u{E70E}";
@@ -113,6 +116,9 @@ pub(crate) const TRACK_FILL: Color = Color::rgba(255, 255, 255, 0.18);
 pub(crate) const VALUE_FILL: Color = Color::rgba(255, 255, 255, 0.85);
 pub(crate) const KNOB_FILL: Color = Color::rgba(255, 255, 255, 0.95);
 pub(crate) const KNOB_ON_FILL: Color = Color::rgba(34, 34, 40, 0.95);
+/// A button at rest in a menu, and the corners of buttons and highlights.
+pub(crate) const BUTTON_FILL: Color = Color::rgba(255, 255, 255, 0.1);
+pub(crate) const HIGHLIGHT_RADIUS: f32 = 6.0;
 pub(crate) const TRACK_HEIGHT: f32 = 4.0;
 pub(crate) const THUMB: f32 = 14.0;
 /// The opacity of a setting that does not apply now, such as the magnified size while
@@ -123,6 +129,9 @@ pub(crate) const TEXT_COLOR: Color = Color::rgba(255, 255, 255, 0.92);
 pub(crate) const STRONG_SIZE: f32 = 13.0;
 pub(crate) const STRONG_WEIGHT: u16 = 600;
 pub(crate) const DAY_SIZE: f32 = 11.0;
+/// A newer version is out.
+pub(crate) const UPDATE_COLOR: Color = Color::rgba(96, 205, 255, 1.0);
+pub(crate) const UPDATE_GLYPH: &str = "\u{E896}";
 pub(crate) const DAY_COLOR: Color = Color::rgba(255, 255, 255, 0.6);
 pub(crate) const HOVER_FILL: Color = Color::rgba(255, 255, 255, 0.10);
 pub(crate) const PRESSED_FILL: Color = Color::rgba(255, 255, 255, 0.18);
@@ -131,6 +140,8 @@ pub(crate) const PRESSED_FILL: Color = Color::rgba(255, 255, 255, 0.18);
 pub(crate) const HOP: f32 = 0.35;
 pub(crate) const ATTENTION_WIDTH: f32 = 3.5;
 pub(crate) const ATTENTION_COLOR: Color = Color::rgba(255, 159, 64, 1.0);
+/// How strong the dot is under an app that runs on another virtual desktop only.
+pub(crate) const ELSEWHERE_OPACITY: f32 = 0.4;
 /// The dot under a running app.
 const DOT: f32 = 4.0;
 
@@ -166,11 +177,11 @@ pub(crate) fn battery_fill(supply: Supply) -> Color {
     }
 }
 
-/// The sign before the number, a bolt or a leaf, with its font and size: the bolt of the icon
+/// The sign in the case, a bolt or a leaf, with its font and size: the bolt of the icon
 /// font is an outline, too thin at this size.
 pub(crate) fn battery_glyph(supply: Supply) -> Option<(&'static str, f32, &'static str)> {
     match supply {
-        Supply::PluggedIn => Some(("Segoe UI Symbol", 14.0, "\u{26A1}")),
+        Supply::PluggedIn => Some(("Segoe UI Symbol", 13.0, "\u{26A1}")),
         Supply::Saving => Some((ICON_FONT, 9.0, "\u{E8BE}")),
         Supply::Low | Supply::OnBattery => None,
     }
@@ -206,12 +217,19 @@ impl Proportions {
                     1.0
                 },
                 reach: REACH,
+                apart: 0.0,
             },
             vertical_padding: VERTICAL_PADDING * k,
             radius: RADIUS * k,
             dot: DOT * k,
             bottom_margin: look.bottom_margin as f32,
         }
+    }
+
+    /// The same dock with its last icon behind a line.
+    pub(crate) fn with_last_apart(mut self, apart: bool) -> Self {
+        self.metrics.apart = if apart { DIVIDER_ROOM } else { 0.0 };
+        self
     }
 
     /// The dock with icons `icon_size` DIPs wide and the other settings at their defaults.
@@ -234,7 +252,8 @@ impl Proportions {
             return *self;
         }
         let n = count as f32;
-        let icon = (available - 2.0 * metrics.padding - (n - 1.0) * metrics.gap) / n;
+        let gaps = n - 1.0 + metrics.apart;
+        let icon = (available - 2.0 * metrics.padding - gaps * metrics.gap) / (n + metrics.apart);
         Self {
             metrics: Metrics {
                 icon: icon.max(MIN_ICON),

@@ -2,36 +2,45 @@
 
 mod area;
 mod attention;
+mod bin;
 mod carry;
+mod changeover;
+mod cover;
 mod menu;
 mod options;
 mod previews;
 mod status;
+mod switching;
 mod tip;
+mod updates;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use domain::apps::{self as arrangement, AppKey};
 use domain::magnify::{Hover, Layout};
+use domain::recent::Recent;
 use domain::row::Row as IconRow;
 use domain::spring::Spring;
 use platform::appbar::{AppBar, AppBarNotice};
 use platform::apps::{self, WindowId, WindowWatch};
 use platform::monitor::Monitor;
+use platform::recycle_bin;
 use platform::shell::Pixels;
+use platform::switch_keys::SwitchKeys;
 use platform::taskbar::{self, ShowWatch};
 use platform::text::Fonts;
 use platform::window::{Button, Event, Handler, HitRegion, WindowRef};
 use platform::{PointPx, RectPx, event_loop};
+use store::cache::{Cache, CachedIcon};
 use store::{DataDir, Log, Pin, Settings};
 
 use super::geometry::Geometry;
 use super::launchpad::{self, Opening, Request};
-use super::scene::{Marked, Scene, Tiling};
+use super::scene::{Marked, Presence, Scene, Tiling};
 use super::settings;
 use super::style::{self, Proportions};
 use super::worker::{Done, Job, Running, Worker};
@@ -39,14 +48,19 @@ use crate::EXIT_BY_USER;
 use crate::dock::menu::{self as menu_rows, Command, Row};
 use crate::taskbar::TaskbarOwner;
 use area::{
-    CLOCK_TIMER, GATHER_TIMER, LANGUAGE_TIMER, Notifications, PANEL_TIMER, SHELL_TIMER, TRAY_TIMER,
+    CLOCK_TIMER, COVER_TIMER, GATHER_TIMER, LANGUAGE_TIMER, Notifications, PANEL_TIMER,
+    SHELL_TIMER, TRAY_TIMER,
 };
 use attention::Attention;
+use bin::Bin;
 use carry::{Badge, Carry, Flight};
+use changeover::{ARRIVE_TIMER, Changeover};
 use menu::Menu;
 use options::Autostart;
 use previews::{PREVIEW_TIMER, Previews};
+use switching::SWITCH_TIMER;
 use tip::{TIP_TIMER, Tip};
+use updates::{UPDATE_TIMER, Updates};
 
 /// The name of the item that opens the launchpad; no shell item is called that.
 const LAUNCHPAD: &str = "launchpad";
@@ -57,8 +71,11 @@ const GATHER_AFTER: Duration = Duration::from_secs(2);
 
 /// How often and for how long the dock looks for Explorer's taskbar when there is none, at
 /// sign-in or while Explorer restarts (ADR 0004).
-const SHELL_RETRY: Duration = Duration::from_millis(100);
+const SHELL_RETRY: Duration = Duration::from_millis(25);
 const SHELL_WAIT: Duration = Duration::from_secs(60);
+/// How long the first picture waits for what it shows. Past this, what is still missing
+/// comes in later.
+const FIRST_LOOK: Duration = Duration::from_millis(80);
 
 /// Why an item is on the dock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +85,7 @@ enum Kind {
     Pin(usize),
     /// A running app that is not pinned.
     Running,
+    RecycleBin,
 }
 
 /// One icon on the dock.
@@ -77,13 +95,23 @@ struct Item {
     name: String,
     kind: Kind,
     key: AppKey,
-    /// Its windows, front to back; empty while it is not running.
+    /// Its windows on this virtual desktop, front to back.
     windows: Vec<WindowId>,
+    /// Those on other desktops, of a pinned app.
+    elsewhere: Vec<WindowId>,
 }
 
 impl Item {
     fn running(&self) -> bool {
         !self.windows.is_empty()
+    }
+
+    fn presence(&self) -> Presence {
+        match (self.windows.is_empty(), self.elsewhere.is_empty()) {
+            (false, _) => Presence::Here,
+            (true, false) => Presence::Elsewhere,
+            (true, true) => Presence::Closed,
+        }
     }
 }
 
@@ -97,9 +125,22 @@ pub(crate) struct Dock {
     /// Likewise for the launchpad's order.
     launchpad_path: Option<PathBuf>,
     launchpad_cache: Option<PathBuf>,
-    /// The launchpad's item was clicked, then.
+    /// Likewise for the icons the dock starts with.
+    icon_cache: Option<PathBuf>,
+    /// Icons asked for and not here yet, and whether a pin's is other than in the cache.
+    icons_awaited: usize,
+    icons_changed: bool,
+    /// The launchpad's item was clicked or the Windows key pressed, then.
     launchpad_click: Option<Instant>,
     launchpad_open: bool,
+    /// A program fills the monitor and the dock is hidden; and what Explorer said of it.
+    covered: bool,
+    told_covered: bool,
+    /// Takes Alt+Tab for the dock's switcher; its pictures are due.
+    switch_keys: Option<SwitchKeys>,
+    switch_due: bool,
+    /// The windows here, the last used first.
+    recent: Recent<WindowId>,
     settings: Settings,
     /// What names the app of each pin, in the order of the pins; unknown until the shell
     /// thread has read them.
@@ -110,10 +151,11 @@ pub(crate) struct Dock {
     running: Vec<Running>,
     items: Vec<Item>,
     /// How the items looked when they were last shown.
-    shown: Vec<(String, bool)>,
+    shown: Vec<(String, Presence)>,
     /// A listing is on the shell thread; `stale` asks for another when it returns, so a burst
     /// of window events costs at most two.
     listing: bool,
+    bin: Bin,
     stale: bool,
     /// Whether icons grow under the pointer on the monitor the dock is on.
     magnification: bool,
@@ -175,6 +217,8 @@ pub(crate) struct Dock {
     autostart: Autostart,
     /// The data folder was named by the environment, which the next session may not have.
     overridden: bool,
+    changeover: Changeover,
+    updates: Updates,
 }
 
 impl Dock {
@@ -183,6 +227,7 @@ impl Dock {
         data: Option<DataDir>,
         log: Rc<Log>,
     ) -> platform::Result<Self> {
+        let updates = data.as_ref().map(DataDir::updates);
         let overridden = data.as_ref().is_some_and(DataDir::is_overridden);
         let settings = match &data {
             Some(data) => settings::load(&data.settings_path(), &log),
@@ -190,8 +235,9 @@ impl Dock {
         };
         let (monitor, look) = place(&settings)?;
         log.info(format_args!("monitors: {}", describe_monitors(&monitor)));
-        let proportions = Proportions::new(&look);
-        let items = pinned_items(&settings);
+        let proportions = Proportions::new(&look).with_last_apart(settings.recycle_bin);
+        let mut items = pinned_items(&settings);
+        items.extend(bin_item(&settings));
         let mut notifications = Notifications::new(match Fonts::new() {
             Ok(fonts) => Some(fonts),
             Err(error) => {
@@ -199,7 +245,7 @@ impl Dock {
                 None
             }
         });
-        let (panel, overflow) = notifications.lay_out(monitor.scale());
+        let (panel, overflow) = notifications.lay_out(monitor.scale(), settings.battery_percent);
         let geometry = Geometry::new(&monitor, items.len(), &proportions, panel, overflow);
         let panel_left = geometry.panel_left;
         let worker = match Worker::spawn(window.waker()) {
@@ -213,8 +259,16 @@ impl Dock {
             settings_path: data.as_ref().map(DataDir::settings_path),
             launchpad_path: data.as_ref().map(DataDir::launchpad_path),
             launchpad_cache: data.as_ref().map(DataDir::launchpad_cache_path),
+            icon_cache: data.as_ref().map(DataDir::icon_cache_path),
+            icons_awaited: 0,
+            icons_changed: false,
             launchpad_click: None,
             launchpad_open: false,
+            covered: false,
+            told_covered: false,
+            switch_keys: None,
+            switch_due: false,
+            recent: Recent::default(),
             taskbar: data.map(|data| TaskbarOwner::new(data.journal())),
             icons: HashMap::new(),
             row: IconRow::new(items.len(), style::ROW_SETTLE),
@@ -257,9 +311,12 @@ impl Dock {
             attention: Attention::default(),
             monitor: monitor.id,
             explorer: None,
+            bin: Bin::default(),
             shell_deadline: None,
             autostart: Autostart::default(),
             overridden,
+            changeover: Changeover::default(),
+            updates: Updates::new(updates),
             log,
         })
     }
@@ -269,10 +326,40 @@ impl Dock {
     /// The first frame comes before anything that waits on Explorer: reserving the edge makes
     /// Explorer move every maximized window and takes tens of milliseconds. The dock is
     /// topmost, so it is on top of the taskbar until the taskbar is hidden a moment later.
-    pub(crate) fn start(&mut self, window: WindowRef) {
+    ///
+    /// With a dock to replace, `beside`, it stays hidden until the tray icons are here too.
+    pub(crate) fn start(&mut self, window: WindowRef, beside: bool) {
+        let began = Instant::now();
+        self.read_area(window);
+        // First what decides how many icons there are.
+        self.identify_pins();
+        self.request_windows();
         self.relayout(window);
+        self.show_cached_icons();
+        self.watch_status(window);
+        self.watch_bin(window);
+        // Drawn while the answers are on their way.
         self.frame(window);
-        window.set_visible(true);
+        self.await_first_look(window, began + FIRST_LOOK);
+        self.frame(window);
+        self.start_covered();
+        if beside {
+            if !self.replace_other(window) {
+                return;
+            }
+        } else {
+            window.set_visible(!self.covered);
+        }
+        self.log.info(format_args!(
+            "{} after {} ms, {}",
+            if beside { "ready" } else { "shown" },
+            began.elapsed().as_millis(),
+            if self.knows_first_look() {
+                "complete"
+            } else {
+                "with parts still to come"
+            }
+        ));
         if !self.join_shell(window) {
             self.wait_for_shell(window);
         }
@@ -283,23 +370,42 @@ impl Dock {
                 None
             }
         };
-        self.identify_pins();
+        self.watch_switching(window);
         self.request_titles();
-        self.request_windows();
         self.update_clock(window);
         self.update_language(window);
-        self.watch_status(window);
         window.set_timer(GATHER_TIMER, GATHER_AFTER);
+        self.watch_updates(window);
         self.log.info(format_args!(
             "dock started with {} pins",
             self.settings.pins.len()
         ));
     }
 
+    /// Takes in what decides how the dock looks, so that it does not change its shape right
+    /// after it shows: the icons and the open windows.
+    fn await_first_look(&mut self, window: WindowRef, deadline: Instant) {
+        while !self.knows_first_look() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let done = self
+                .worker
+                .as_ref()
+                .and_then(|worker| worker.next_within(left));
+            let Some(done) = done else {
+                return;
+            };
+            self.handle(window, done);
+        }
+    }
+
+    fn knows_first_look(&self) -> bool {
+        !self.listing && self.icons.values().all(Option::is_some)
+    }
+
     /// Makes one frame if anything changed. Returns whether it drew, so the loop knows to
     /// wait for the compositor before the next one.
     pub(crate) fn frame(&mut self, window: WindowRef) -> bool {
-        if !self.dirty && self.is_settled() {
+        if self.covered || (!self.dirty && self.is_settled()) {
             return false;
         }
         let now = Instant::now();
@@ -326,6 +432,7 @@ impl Dock {
         if self.scene.is_none() {
             self.build_scene(window);
         }
+        self.refresh_menu();
         if let Err(error) = self.place_previews() {
             self.log.warn(format_args!("{error}"));
         }
@@ -409,8 +516,10 @@ impl Dock {
                 return;
             }
         };
-        let proportions = Proportions::new(&look);
-        let (panel, overflow) = self.notifications.lay_out(monitor.scale());
+        let proportions = Proportions::new(&look).with_last_apart(self.settings.recycle_bin);
+        let (panel, overflow) = self
+            .notifications
+            .lay_out(monitor.scale(), self.settings.battery_percent);
         let overflow = overflow
             .max(self.menu_room(monitor.scale()))
             .max(self.previews_room(monitor.scale()))
@@ -488,6 +597,10 @@ impl Dock {
 
     /// Takes the edge again at the height last reserved.
     fn take_edge(&self) {
+        if self.changeover.is_arriving() {
+            // The dock before still has it, and Explorer would put this strip above that one.
+            return;
+        }
         if let Some(appbar) = &self.appbar {
             appbar.reserve_bottom(self.geometry.monitor, self.reserved);
         }
@@ -558,6 +671,8 @@ impl Dock {
     /// Forgets every icon and asks for them again, at the current scale.
     fn request_icons(&mut self) {
         self.generation += 1;
+        self.icons_awaited = 0;
+        self.bin.forget_request();
         self.tray_generation += 1;
         self.icons.clear();
         self.notifications.pixels.clear();
@@ -575,6 +690,8 @@ impl Dock {
         }
         self.icons_at = size;
         self.generation += 1;
+        self.icons_awaited = 0;
+        self.bin.forget_request();
         self.set_icon(LAUNCHPAD, launchpad::picture::icon(size));
         let Some(worker) = &self.worker else {
             return;
@@ -584,6 +701,7 @@ impl Dock {
                 continue;
             }
             self.icons.entry(item.name.clone()).or_insert(None);
+            self.icons_awaited += 1;
             worker.submit(Job::Icon {
                 generation: self.generation,
                 name: item.name.clone(),
@@ -610,6 +728,7 @@ impl Dock {
         for item in &self.items {
             if !self.icons.contains_key(&item.name) {
                 self.icons.insert(item.name.clone(), None);
+                self.icons_awaited += 1;
                 worker.submit(Job::Icon {
                     generation: self.generation,
                     name: item.name.clone(),
@@ -617,6 +736,65 @@ impl Dock {
                 });
             }
         }
+    }
+
+    /// The names of the items the dock starts with, but the launchpad's, whose icon is its own.
+    fn first_icons(&self) -> impl Iterator<Item = &str> {
+        let pins = self.settings.pins.iter().map(|pin| pin.0.as_str());
+        pins.chain(self.settings.recycle_bin.then_some(recycle_bin::ITEM))
+    }
+
+    /// The place after the last program among `count` items.
+    fn programs_end(&self, count: usize) -> usize {
+        count - usize::from(self.settings.recycle_bin && count > 0)
+    }
+
+    /// Shows the pins' icons as last seen until the shell has given them, which takes seconds
+    /// right after sign-in.
+    fn show_cached_icons(&mut self) {
+        let cache = match self.icon_cache.as_deref().map(Cache::load) {
+            Some(Ok(Some(cache))) => cache,
+            Some(Err(error)) => return self.log.warn(format_args!("{error}")),
+            Some(Ok(None)) | None => return,
+        };
+        let size = self.geometry.icon_pixels();
+        for icon in cache.icons.into_iter().filter(|icon| icon.size == size) {
+            let pixels = Pixels {
+                width: icon.width,
+                height: icon.height,
+                data: icon.data,
+            };
+            self.set_icon(&icon.id, pixels);
+        }
+        self.icons_changed = false;
+    }
+
+    /// Keeps the pins' icons for the next start, once all have come and one is new.
+    fn cache_icons(&mut self) {
+        if self.icons_awaited > 0 || !std::mem::take(&mut self.icons_changed) {
+            return;
+        }
+        let (Some(worker), Some(path)) = (&self.worker, &self.icon_cache) else {
+            return;
+        };
+        let icons = self.first_icons().filter_map(|name| {
+            let pixels = self.icons.get(name)?.as_ref()?;
+            Some(CachedIcon {
+                id: name.to_owned(),
+                size: self.icons_at,
+                at: SystemTime::now(),
+                width: pixels.width,
+                height: pixels.height,
+                data: pixels.data.clone(),
+            })
+        });
+        worker.submit(Job::SaveCache {
+            cache: Cache {
+                programs: Vec::new(),
+                icons: icons.collect(),
+            },
+            path: path.clone(),
+        });
     }
 
     fn identify_pins(&mut self) {
@@ -656,16 +834,20 @@ impl Dock {
         if self.carry.is_some() {
             return;
         }
-        let windows: Vec<(WindowId, AppKey)> = self
-            .running
-            .iter()
-            .map(|running| (running.window, running.key.clone()))
-            .collect();
+        let on = |elsewhere: bool| -> Vec<(WindowId, AppKey)> {
+            self.running
+                .iter()
+                .filter(|running| running.elsewhere == elsewhere)
+                .map(|running| (running.window, running.key.clone()))
+                .collect()
+        };
+        let windows = on(false);
+        let elsewhere = arrangement::arrange(&self.pin_keys, &on(true), &[]).pinned;
         let mut pins = 0;
         let mut previous: Vec<(AppKey, usize)> = Vec::new();
         for item in &self.items {
             match item.kind {
-                Kind::Launchpad => {}
+                Kind::Launchpad | Kind::RecycleBin => {}
                 Kind::Pin(_) => pins += 1,
                 Kind::Running => previous.push((item.key.clone(), pins)),
             }
@@ -673,11 +855,18 @@ impl Dock {
         let arranged = arrangement::arrange(&self.pin_keys, &windows, &previous);
 
         let mut items = pinned_items(&self.settings);
-        for (item, (key, windows)) in items
+        for (item, ((key, windows), elsewhere)) in items
             .iter_mut()
             .filter(|item| matches!(item.kind, Kind::Pin(_)))
-            .zip(self.pin_keys.iter().cloned().zip(arranged.pinned))
+            .zip(
+                self.pin_keys
+                    .iter()
+                    .cloned()
+                    .zip(arranged.pinned)
+                    .zip(elsewhere),
+            )
         {
+            item.elsewhere = elsewhere;
             item.key = key;
             item.windows = windows;
         }
@@ -698,10 +887,13 @@ impl Dock {
                         kind: Kind::Running,
                         key: other.key,
                         windows: other.windows,
+                        elsewhere: Vec::new(),
                     },
                 );
             }
         }
+
+        items.extend(bin_item(&self.settings));
 
         let changed = looks(&items) != self.shown;
         let recount = items.len() != self.shown.len();
@@ -753,10 +945,13 @@ impl Dock {
                 if generation != self.generation {
                     return;
                 }
+                self.icons_awaited = self.icons_awaited.saturating_sub(1);
+                self.bin_icon_answered(&name);
                 match result {
                     Ok(pixels) => self.set_icon(&name, pixels),
                     Err(error) => self.log.warn(format_args!("icon: {error}")),
                 }
+                self.cache_icons();
             }
             Done::Title { name, result } => self.title_answered(window, &name, result),
             Done::Identify { generation, keys } => {
@@ -768,6 +963,7 @@ impl Dock {
             Done::Windows(running) => {
                 self.listing = false;
                 self.running = running;
+                self.note_windows();
                 self.rearrange(window);
                 self.prune_attention();
                 if std::mem::take(&mut self.stale) {
@@ -798,6 +994,8 @@ impl Dock {
             }
             Done::Autostart { turn, result } => self.autostart_answered(turn, result),
             Done::Sound(result) => self.sound_answered(window, result),
+            Done::Level(result) => self.level_set(result),
+            Done::Mixer(result) => self.mixer_answered(window, result),
             Done::Network(result) => self.network_answered(window, result),
             Done::PowerMode {
                 plugged_in,
@@ -811,10 +1009,15 @@ impl Dock {
     }
 
     fn set_icon(&mut self, name: &str, pixels: Pixels) {
+        let first = self.first_icons().any(|first| first == name);
         // An item that went away meanwhile has no entry, and its icon is not kept.
         let Some(slot) = self.icons.get_mut(name) else {
             return;
         };
+        if slot.as_ref() == Some(&pixels) {
+            return;
+        }
+        self.icons_changed |= first;
         if let Some(scene) = &mut self.scene {
             for (index, item) in self.items.iter().enumerate() {
                 if item.name == name
@@ -831,26 +1034,31 @@ impl Dock {
     /// Opens the item: launches it when it is not running, brings its window forward when it
     /// is, minimizes the window when it is already in front, and with several windows in front
     /// steps to the one used longest ago, so repeated clicks go through all of them.
+    ///
+    /// Windows on other virtual desktops do not count, as on the taskbar: the user may have
+    /// switched since the last listing, and bringing one forward would switch back.
     fn open(&mut self, index: usize) {
         let Some(item) = self.items.get(index) else {
             return;
         };
         if item.kind == Kind::Launchpad {
-            self.launchpad_click = Some(Instant::now());
+            self.click_launchpad();
             return;
         }
-        let Some(&front) = item.windows.first() else {
-            if let Some(worker) = &self.worker {
-                worker.submit(Job::Launch {
-                    name: item.name.clone(),
-                });
-            }
+        let windows: Vec<WindowId> = item
+            .windows
+            .iter()
+            .copied()
+            .filter(|&window| apps::is_here(window))
+            .collect();
+        let Some(&front) = windows.first() else {
+            self.launch(item.name.clone());
             return;
         };
         let foreground = apps::foreground();
-        match item.windows.last() {
-            Some(&last) if foreground.is_some_and(|f| item.windows.contains(&f)) => {
-                if item.windows.len() == 1 {
+        match windows.last() {
+            Some(&last) if foreground.is_some_and(|f| windows.contains(&f)) => {
+                if windows.len() == 1 {
                     apps::minimize(last);
                 } else {
                     apps::activate(last);
@@ -858,6 +1066,17 @@ impl Dock {
             }
             _ => apps::activate(front),
         }
+    }
+
+    fn launch(&self, name: String) {
+        if let Some(worker) = &self.worker {
+            worker.submit(Job::Launch { name });
+        }
+    }
+
+    /// Has the launchpad opened, or closed when it is open.
+    fn click_launchpad(&mut self) {
+        self.launchpad_click = Some(Instant::now());
     }
 
     /// What the launchpad needs, once after its item was clicked.
@@ -902,8 +1121,16 @@ impl Dock {
     }
 
     /// Does what the launchpad asked for.
-    pub(crate) fn serve_launchpad(&mut self, open: bool, requests: Vec<Request>) {
-        self.launchpad_open = open;
+    pub(crate) fn serve_launchpad(
+        &mut self,
+        window: WindowRef,
+        open: bool,
+        requests: Vec<Request>,
+    ) {
+        if self.launchpad_open != open {
+            self.launchpad_open = open;
+            self.look_for_cover(window);
+        }
         let Some(worker) = &self.worker else {
             return;
         };
@@ -1071,15 +1298,20 @@ impl Dock {
         let mut rows = Vec::new();
         if let Some(item) = index.and_then(|index| self.items.get(index)) {
             let name = item.name.clone();
-            let windows: Vec<(WindowId, String)> = item
-                .windows
-                .iter()
-                .map(|&window| (window, apps::title(window)))
-                .collect();
-            let (listed, close) = menu_rows::window_rows(&windows);
+            let titled = |windows: &[WindowId]| -> Vec<(WindowId, String)> {
+                windows
+                    .iter()
+                    .map(|&window| (window, apps::title(window)))
+                    .collect()
+            };
+            let (listed, close) = menu_rows::window_rows(&titled(&item.windows));
             rows = listed;
             let pin = match item.kind {
                 Kind::Launchpad => None,
+                Kind::RecycleBin => {
+                    rows = bin::menu(name);
+                    None
+                }
                 Kind::Pin(_) => Some(Row::new(Command::Remove(name), "Remove from dock")),
                 Kind::Running => Some(Row::new(Command::Keep(name), "Keep in dock")),
             };
@@ -1088,6 +1320,7 @@ impl Dock {
                 ..row
             }));
             rows.extend(close);
+            rows.extend(menu_rows::elsewhere_rows(&titled(&item.elsewhere)));
         }
         rows.push(Row {
             separated: !rows.is_empty(),
@@ -1140,6 +1373,9 @@ impl Dock {
 
 impl Handler for Dock {
     fn event(&mut self, window: WindowRef, event: Event) {
+        if self.changeover.has_yielded() {
+            return self.respond_yielded(window, event);
+        }
         let over = match event {
             Event::PointerMove(point) => Some(self.item_at(point)),
             Event::PointerLeave => Some(None),
@@ -1211,7 +1447,15 @@ impl Dock {
             Event::ButtonDown(Button::Right, _) => {}
             Event::DpiChanged | Event::DisplayChanged => {
                 self.relayout(window);
+                let screen = self.geometry.monitor;
+                self.log.info(format_args!(
+                    "display changed: {}x{} at {}%",
+                    screen.right - screen.left,
+                    screen.bottom - screen.top,
+                    self.geometry.scale * 100.0
+                ));
                 self.reserve_edge();
+                self.look_for_cover(window);
             }
             Event::WorkAreaChanged => {}
             // The notification area sends this message too, as may any program; only a new
@@ -1225,21 +1469,31 @@ impl Dock {
             }
             Event::Timer(SHELL_TIMER) => self.look_for_shell(window),
             Event::TaskbarShown | Event::AppBar(AppBarNotice::StateChanged) => {
+                if taskbar::is_visible() {
+                    self.log.info(format_args!("the taskbar was shown again"));
+                }
                 self.hide_taskbar();
                 self.claim_tray();
             }
             Event::AppBar(AppBarNotice::PositionChanged) => self.take_edge(),
-            // The launchpad covers the screen too, and the dock stays above it.
-            Event::AppBar(AppBarNotice::FullScreen(true)) if self.launchpad_open => {}
-            Event::AppBar(AppBarNotice::FullScreen(full)) => window.set_visible(!full),
+            Event::AppBar(AppBarNotice::FullScreen(full)) => {
+                self.told_covered = full;
+                self.look_for_cover(window);
+            }
+            Event::Timer(COVER_TIMER) => {
+                window.kill_timer(COVER_TIMER);
+                self.update_cover(window);
+            }
             Event::AppBar(AppBarNotice::WindowArrange) => {}
             Event::Wake => {
                 self.receive(window);
+                self.poll_updates(window);
                 self.poll_status();
                 self.poll_tray(window);
             }
             Event::WindowFlashed(flashed) => self.window_flashed(window, flashed),
             Event::WindowsChanged => {
+                self.look_for_cover(window);
                 self.attend_foreground();
                 self.request_windows();
                 // A program that closed without removing its tray icon leaves it behind.
@@ -1251,25 +1505,35 @@ impl Dock {
                 // Each window may have its own layout; the one in front may have changed.
                 self.update_language(window);
             }
-            Event::Timer(CLOCK_TIMER) | Event::ClockChanged => self.update_clock(window),
+            Event::Timer(CLOCK_TIMER) => {
+                self.update_clock(window);
+                self.update_when_idle(window);
+            }
+            Event::ClockChanged => self.update_clock(window),
             Event::PowerChanged => self.update_battery(window),
+            Event::RecycleBinChanged => self.update_bin_icon(),
             Event::Wheel(turn) => self.turn_volume(window, turn),
             Event::Timer(PREVIEW_TIMER) => self.preview_due(window),
             Event::Timer(TIP_TIMER) => self.tip_due(window),
             Event::Timer(TRAY_TIMER) => self.show_tray_icons(window),
             Event::Timer(PANEL_TIMER) => self.focus_panel(window),
-            Event::KeyboardUsed => self.check_language_soon(window),
+            Event::KeyboardUsed(key) => self.key_used(window, key),
             Event::Timer(LANGUAGE_TIMER) => self.update_language(window),
             Event::Timer(GATHER_TIMER) => {
                 window.kill_timer(GATHER_TIMER);
                 self.gather_programs();
             }
+            Event::Timer(SWITCH_TIMER) => self.switch_is_due(window),
+            Event::Timer(ARRIVE_TIMER) => self.arrive(window),
+            Event::Timer(UPDATE_TIMER) => self.update_timer_due(window),
+            Event::Asked(what) => self.asked(window, what),
             Event::Timer(_) => {}
             // Handled by the notification area above; nothing else asks for them.
             Event::Activated { .. }
             | Event::Deactivated
             | Event::Key(_)
             | Event::Text(_)
+            | Event::MiddleClick(_)
             | Event::CaptureLost => {}
             // Asked now, so the answer is there when the end is decided.
             Event::SessionEnding => self.ask_autostart(None),
@@ -1287,6 +1551,7 @@ fn pinned_items(settings: &Settings) -> Vec<Item> {
         kind,
         key: AppKey::default(),
         windows: Vec::new(),
+        elsewhere: Vec::new(),
     };
     let pins = settings.pins.iter().enumerate();
     std::iter::once(item(LAUNCHPAD, Kind::Launchpad))
@@ -1294,11 +1559,22 @@ fn pinned_items(settings: &Settings) -> Vec<Item> {
         .collect()
 }
 
+/// The recycle bin's item, when the user has it on the dock. It comes last.
+fn bin_item(settings: &Settings) -> Option<Item> {
+    settings.recycle_bin.then(|| Item {
+        name: recycle_bin::ITEM.into(),
+        kind: Kind::RecycleBin,
+        key: AppKey::default(),
+        windows: Vec::new(),
+        elsewhere: Vec::new(),
+    })
+}
+
 /// What a change of the items has to be shown for.
-fn looks(items: &[Item]) -> Vec<(String, bool)> {
+fn looks(items: &[Item]) -> Vec<(String, Presence)> {
     items
         .iter()
-        .map(|item| (item.name.clone(), item.running()))
+        .map(|item| (item.name.clone(), item.presence()))
         .collect()
 }
 
@@ -1311,7 +1587,7 @@ fn tilings<'a>(
         .iter()
         .map(|item| Tiling {
             icon: icons.get(&item.name).and_then(Option::as_ref),
-            running: item.running(),
+            presence: item.presence(),
             attention: attention.wanted_by(item),
         })
         .collect()

@@ -40,7 +40,7 @@ with search and folders, live window previews, and a notification area with the 
 battery, sound and network. Exit it, and the Windows taskbar comes back as it was.
 
 It works offline, has no account and no telemetry, and keeps everything it stores in one
-folder.
+folder. Looking for updates is off until you turn it on.
 
 > [!WARNING]
 > **Litebrisk Dock is new (version 0.1.x).** It is tested on one laptop with one monitor, so
@@ -97,7 +97,8 @@ The full list is in [docs/features.md](docs/features.md). In short:
 
 ![The launchpad: installed programs in a full-screen grid with search](docs/images/litebrisk-dock-launchpad.png)
 
-- Every installed program on the whole screen. Start typing to search.
+- Every installed program on the whole screen. Press the Windows key to open it, then start
+  typing to search.
 - Your own order and folders: drag an icon onto another to make a folder.
 - System tools and other programs' installers and settings go to a folder named Tools, out of
   the way.
@@ -117,7 +118,6 @@ The full list is in [docs/features.md](docs/features.md). In short:
 - Windows 11 x64 only: no Windows 10 and no ARM build.
 - One dock on one monitor, chosen in `settings.json`. Tested at 100% scale only.
 - Dark only, whatever the Windows theme is.
-- The Windows key still opens the Start menu, not the launchpad.
 - No progress bars and badges that apps draw on their taskbar buttons: Windows offers no public
   way to receive them.
 - Microsoft Store apps pinned to the taskbar are not imported. Open one and choose Keep in
@@ -257,7 +257,9 @@ No. It draws with Direct2D and DirectComposition, which are part of Windows.
 No. Its frame timing uses functions that came with Windows 11.
 
 **Is it free? Does it collect data?**
-It is free under GPL-3.0. It has no telemetry, no account and no network requests.
+It is free under GPL-3.0. It has no telemetry and no account. It uses the
+network only if you turn on "Check for updates": then it asks GitHub for the latest release once
+a day.
 
 **Does it start with Windows?**
 If you turn it on, in the setup or in Dock settings. It is off by default.

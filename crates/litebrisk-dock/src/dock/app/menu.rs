@@ -9,14 +9,19 @@ use platform::text::Text;
 use platform::window::{Button, Event, WindowRef};
 
 use super::Dock;
-use crate::dock::menu::{self, Command, Row};
+use crate::dock::menu::{self, Channel, Command, Level, Row};
 use crate::dock::scene::{Area, MenuLook};
+use crate::dock::status;
 use crate::dock::style;
 
 const VK_RETURN: u16 = 0x0D;
 const VK_ESCAPE: u16 = 0x1B;
+const VK_LEFT: u16 = 0x25;
 const VK_UP: u16 = 0x26;
+const VK_RIGHT: u16 = 0x27;
 const VK_DOWN: u16 = 0x28;
+/// How far an arrow key moves a level, in percent.
+const LEVEL_STEP: u8 = 2;
 
 /// The menu shown last; it keeps its rows while it fades out.
 pub(super) struct Menu {
@@ -31,6 +36,12 @@ pub(super) struct Menu {
     above: f32,
     selected: Option<usize>,
     pressed: Option<usize>,
+    /// The pointer is on the button of the selected row.
+    on_button: bool,
+    /// The level that follows the pointer.
+    dragged: Option<usize>,
+    /// A level changed and is drawn with the next frame.
+    stale: bool,
     /// The window that was in front, which gets the focus back.
     previous: Option<WindowId>,
 }
@@ -46,6 +57,9 @@ impl Default for Menu {
             above: 0.0,
             selected: None,
             pressed: None,
+            on_button: false,
+            dragged: None,
+            stale: false,
             previous: None,
         }
     }
@@ -93,17 +107,22 @@ impl Dock {
 
     /// Closes the menu. `refocus` gives the focus back to the window that had it; not when
     /// the user has already turned to another.
-    fn close_menu(&mut self, window: WindowRef, refocus: bool) {
+    pub(super) fn close_menu(&mut self, window: WindowRef, refocus: bool) {
         if !self.menu.open {
             return;
         }
         self.menu.open = false;
+        if self.menu.dragged.take().is_some() {
+            window.release_capture();
+        }
         self.menu.opening.set_target(0.0);
-        if refocus
-            && let Some(previous) = self.menu.previous
-            && apps::is_user_window(previous)
-        {
-            apps::activate(previous);
+        if refocus {
+            match self.menu.previous {
+                Some(previous) if apps::is_user_window(previous) => apps::activate(previous),
+                // The launchpad keeps the focus it has.
+                _ if self.launchpad_open => {}
+                _ => apps::focus_desktop(),
+            }
         }
         // The pointer may have left while the menu was open; if not, its next move tells.
         self.inside = false;
@@ -167,6 +186,13 @@ impl Dock {
         )
     }
 
+    /// Draws the menu again if a level in it changed since the last frame.
+    pub(super) fn refresh_menu(&mut self) {
+        if std::mem::take(&mut self.menu.stale) {
+            self.draw_menu();
+        }
+    }
+
     /// Draws the open menu into the scene.
     pub(super) fn draw_menu(&mut self) {
         if !self.menu.open {
@@ -179,15 +205,35 @@ impl Dock {
             .iter()
             .map(|row| self.notifications.text(&row.label, scale))
             .collect();
+        let values: Vec<Option<Text>> = self
+            .menu
+            .rows
+            .iter()
+            .map(|row| {
+                let value = row.level.as_ref()?.value();
+                self.notifications.text(&value, scale)
+            })
+            .collect();
         let check = self.notifications.glyph(style::CHECK_GLYPH, scale);
-        let (Some(scene), Some(labels), Some(check)) = (&mut self.scene, labels, check) else {
+        let device = self.menu.rows.iter().filter_map(|row| row.level.as_ref());
+        let muted = device
+            .filter(|level| level.channel == Channel::Device)
+            .any(|level| level.muted);
+        let speaker = self
+            .notifications
+            .sign_glyph(status::mute_glyph(muted), scale);
+        let (Some(scene), Some(labels), Some(check), Some(speaker)) =
+            (&mut self.scene, labels, check, speaker)
+        else {
             return;
         };
         let look = MenuLook {
             size: self.menu.size,
             rows: &self.menu.rows,
             labels: &labels,
+            values: &values,
             check: &check,
+            speaker: &speaker,
         };
         if let Err(error) = scene.set_menu(&look, scale) {
             self.log.warn(format_args!("{error}"));
@@ -197,6 +243,16 @@ impl Dock {
 
     fn show_selected(&mut self) {
         let rect = self.menu.selected.map(|index| {
+            let scale = self.geometry.scale;
+            let button = menu::button(&self.menu.rows, index, self.menu.size.0);
+            if let Some(button) = button.filter(|_| self.menu.on_button) {
+                return RectF {
+                    left: button.left * scale,
+                    top: button.top * scale,
+                    right: button.right * scale,
+                    bottom: button.bottom * scale,
+                };
+            }
             let (top, bottom) = menu::span(&self.menu.rows, index);
             self.row_highlight(self.menu.size.0, top, bottom)
         });
@@ -213,9 +269,9 @@ impl Dock {
         self.dirty = true;
     }
 
-    fn select(&mut self, selected: Option<usize>) {
-        if self.menu.selected != selected {
-            self.menu.selected = selected;
+    fn select(&mut self, selected: Option<usize>, on_button: bool) {
+        if (self.menu.selected, self.menu.on_button) != (selected, on_button) {
+            (self.menu.selected, self.menu.on_button) = (selected, on_button);
             self.show_selected();
         }
     }
@@ -228,37 +284,77 @@ impl Dock {
         inside.then(|| menu::row_at(&self.menu.rows, (y - rect.top) / self.geometry.scale))
     }
 
+    /// Whether a client point is on the button of a row.
+    fn is_on_button(&self, row: Option<usize>, point: PointPx) -> bool {
+        let rect = self.menu_rect();
+        let scale = self.geometry.scale;
+        let (x, y) = (
+            (point.x as f32 - rect.left) / scale,
+            (point.y as f32 - rect.top) / scale,
+        );
+        row.and_then(|index| menu::button(&self.menu.rows, index, self.menu.size.0))
+            .is_some_and(|b| x >= b.left && x < b.right && y >= b.top && y < b.bottom)
+    }
+
     /// Handles an event while a menu is open. False when the rest of the dock should see it.
     pub(super) fn menu_event(&mut self, window: WindowRef, event: &Event) -> bool {
         if !self.menu.open {
             return false;
         }
         match *event {
+            Event::PointerMove(point) if self.menu.dragged.is_some() => {
+                self.drag_level(point);
+                true
+            }
             Event::PointerMove(point) => {
                 let row = self.menu_hit(point).flatten();
-                self.select(row);
+                self.select(row, self.is_on_button(row, point));
                 true
             }
             Event::PointerLeave => {
                 self.menu.pressed = None;
-                self.select(None);
+                self.select(None, false);
                 true
             }
             Event::ButtonDown(button, point) => {
                 if let Some(row) = self.menu_hit(point) {
                     self.menu.pressed = row;
                     self.menu.selected = row;
+                    self.menu.on_button = self.is_on_button(row, point);
                     self.show_selected();
+                    if button == Button::Left
+                        && let Some(index) = row
+                        && self.menu.rows[index].level.is_some()
+                        && !self.menu.on_button
+                    {
+                        self.menu.dragged = Some(index);
+                        window.capture();
+                        self.drag_level(point);
+                    }
                     return true;
                 }
                 // A left click beside the menu only closes it; a right click opens another.
                 self.close_menu(window, button == Button::Left);
                 button == Button::Left
             }
+            Event::ButtonUp(Button::Left, _) if self.menu.dragged.is_some() => {
+                self.menu.dragged = None;
+                self.menu.pressed = None;
+                window.release_capture();
+                self.show_selected();
+                true
+            }
+            Event::CaptureLost => {
+                self.menu.dragged = None;
+                true
+            }
             Event::ButtonUp(_, point) => {
                 let pressed = self.menu.pressed.take();
                 let row = self.menu_hit(point).flatten();
-                if row.is_some() && row == pressed {
+                // Beside a level only the button is pressed, not the row.
+                let beside = row.is_some_and(|index| self.menu.rows[index].level.is_some())
+                    && !self.is_on_button(row, point);
+                if row.is_some() && row == pressed && !beside {
                     self.choose(window, row);
                 } else {
                     self.show_selected();
@@ -276,7 +372,20 @@ impl Dock {
             }
             Event::Key(key @ (VK_UP | VK_DOWN)) => {
                 let next = menu::step(&self.menu.rows, self.menu.selected, key == VK_DOWN);
-                self.select(next);
+                self.select(next, false);
+                true
+            }
+            Event::Key(key @ (VK_LEFT | VK_RIGHT)) => {
+                if let Some(index) = self.menu.selected
+                    && let Some(level) = &self.menu.rows[index].level
+                {
+                    let percent = if key == VK_RIGHT {
+                        level.percent.saturating_add(LEVEL_STEP).min(100)
+                    } else {
+                        level.percent.saturating_sub(LEVEL_STEP)
+                    };
+                    self.set_row_level(index, percent);
+                }
                 true
             }
             Event::Key(_) => true,
@@ -290,6 +399,59 @@ impl Dock {
         }
     }
 
+    /// Sets the dragged level to where the pointer is along its track.
+    fn drag_level(&mut self, point: PointPx) {
+        let Some(index) = self.menu.dragged else {
+            return;
+        };
+        let x = (point.x as f32 - self.menu_rect().left) / self.geometry.scale;
+        let percent = menu::percent_at(&self.menu.rows, index, self.menu.size.0, x);
+        self.set_row_level(index, percent);
+    }
+
+    fn set_row_level(&mut self, index: usize, percent: u8) {
+        let Some(level) = self
+            .menu
+            .rows
+            .get_mut(index)
+            .and_then(|row| row.level.as_mut())
+        else {
+            return;
+        };
+        let muted = level.muted && percent == 0;
+        if (level.percent, level.muted) == (percent, muted) {
+            return;
+        }
+        (level.percent, level.muted) = (percent, muted);
+        let channel = level.channel.clone();
+        self.menu.stale = true;
+        self.dirty = true;
+        self.set_level(channel, percent);
+    }
+
+    /// Shows the device's volume as it is now, unless the user is setting it right here.
+    pub(super) fn show_device_level(&mut self, percent: u8, muted: bool) {
+        if !self.menu.open || self.menu.dragged.is_some() {
+            return;
+        }
+        for row in &mut self.menu.rows {
+            if let Some(Command::Mute(turn_off)) = &mut row.command {
+                *turn_off = !muted;
+            }
+            if let Some(level) = &mut row.level
+                && level.channel == Channel::Device
+            {
+                *level = Level {
+                    channel: Channel::Device,
+                    percent,
+                    muted,
+                };
+            }
+        }
+        self.menu.stale = true;
+        self.dirty = true;
+    }
+
     fn choose(&mut self, window: WindowRef, row: Option<usize>) {
         let Some(command) = row
             .and_then(|index| self.menu.rows.get(index))
@@ -298,8 +460,18 @@ impl Dock {
             return;
         };
         let target = self.menu.previous;
-        // Going back to the window before would take the right to bring another one forward.
-        self.close_menu(window, !matches!(command, Command::Show(_)));
+        // The menu stays: its level shows the change, which is as likely to be undone.
+        if let Command::Mute(muted) = command {
+            self.mute(muted);
+            self.show_selected();
+            return;
+        }
+        // Going back to the window before would take the right to bring another one forward, or
+        // a question of Windows.
+        self.close_menu(
+            window,
+            !matches!(command, Command::Show(_) | Command::EmptyBin),
+        );
         match command {
             Command::Exit => self.exit(),
             Command::Keep(name) => {
@@ -312,12 +484,15 @@ impl Dock {
                     self.remove(window, index);
                 }
             }
+            Command::Open(name) => self.launch(name),
+            Command::EmptyBin => self.empty_bin(),
             Command::Show(target) => apps::activate(target),
             Command::Close(windows) => self.close_windows(&windows),
             Command::Layout(layout) => self.switch_language(window, target, layout),
             Command::PowerMode(mode) => self.set_power_mode(mode),
-            Command::Mute(muted) => self.mute(muted),
+            Command::Mute(_) => {}
             Command::Settings(page) => self.open_settings_page(page),
+            Command::Update(step) => self.step_update(window, step),
         }
     }
 }

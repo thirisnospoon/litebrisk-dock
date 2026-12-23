@@ -18,9 +18,11 @@ const USAGE: &str = "usage: cargo xtask <task>
 
 tasks:
   budget [--build] [--exe PATH]   measure the release build against docs/budget.md
-  dist                            build the release files into dist/
+  dist [--key FILE]               build the release files into dist/, and sign the setup for
+                                  updates
   layers                          check which crates depend on which
-  notices [--check]               write THIRD-PARTY-NOTICES.txt, or check it is current";
+  notices [--check]               write THIRD-PARTY-NOTICES.txt, or check it is current
+  update-key FILE                 make the key that signs updates, outside the repository";
 
 #[derive(Debug)]
 enum Failure {
@@ -39,6 +41,7 @@ fn main() -> ExitCode {
         Some("dist") => dist::run(&args[1..]),
         Some("layers") => layers::run(&args[1..]),
         Some("notices") => notices::run(&args[1..]),
+        Some("update-key") => dist::make_key(&args[1..]),
         Some(other) => Err(Failure::Usage(format!("unknown task `{other}`"))),
         None => Err(Failure::Usage("no task given".into())),
     };

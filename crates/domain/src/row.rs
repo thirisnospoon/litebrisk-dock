@@ -86,23 +86,33 @@ impl Row {
     /// Lays the icons out as they are now.
     pub fn layout(&self, metrics: &Metrics, hover: Option<Hover>, out: &mut Layout) {
         let last = self.gaps.last().map(|gap| Cell::Gap(gap.value()));
+        let final_icon = self.icons.len().saturating_sub(1);
         let cells = self
             .gaps
             .iter()
             .zip(&self.icons)
-            .flat_map(|(gap, icon)| [Cell::Gap(gap.value()), Cell::Icon(icon.value())])
+            .enumerate()
+            .flat_map(move |(index, (gap, icon))| {
+                let apart = if index == final_icon {
+                    metrics.apart
+                } else {
+                    0.0
+                };
+                [Cell::Gap(gap.value() + apart), Cell::Icon(icon.value())]
+            })
             .chain(last);
         magnify::layout(metrics, cells, hover, out);
     }
 }
 
 /// The place in a resting row of `count` icons at `x` along the dock, the nearest end's when
-/// `x` is outside.
+/// `x` is outside. The place of an icon set apart is not given to others.
 #[must_use]
 pub fn place_at(metrics: &Metrics, count: usize, x: f32) -> usize {
     let pitch = metrics.pitch();
-    let offset = x + count as f32 * pitch / 2.0;
-    ((offset / pitch).floor().max(0.0) as usize).min(count.saturating_sub(1))
+    let offset = x + (count as f32 + metrics.apart) * pitch / 2.0;
+    let taken = if metrics.apart > 0.0 { 2 } else { 1 };
+    ((offset / pitch).floor().max(0.0) as usize).min(count.saturating_sub(taken))
 }
 
 #[cfg(test)]
@@ -117,6 +127,7 @@ mod tests {
         padding: 8.0,
         max_scale: 1.75,
         reach: 2.5,
+        apart: 0.0,
     };
 
     fn laid_out(row: &Row) -> Layout {
@@ -220,5 +231,25 @@ mod tests {
         assert_eq!(place_at(&METRICS, 4, -1e4), 0);
         assert_eq!(place_at(&METRICS, 4, 1e4), 3);
         assert_eq!(place_at(&METRICS, 0, 0.0), 0);
+    }
+
+    #[test]
+    fn an_icon_set_apart_stays_last_behind_its_room() {
+        let metrics = Metrics {
+            apart: 0.5,
+            ..METRICS
+        };
+        let row = Row::new(3, SETTLE);
+        let mut out = Layout::default();
+        row.layout(&metrics, None, &mut out);
+        let pitch = metrics.pitch();
+        let steps = |i: usize| out.slots[i + 1].center - out.slots[i].center;
+        assert!((steps(0) - pitch).abs() < 0.01);
+        assert!((steps(1) - 1.5 * pitch).abs() < 0.01);
+        assert!((out.right - out.left - metrics.rest_width(3)).abs() < 0.01);
+        for (index, slot) in out.slots.iter().take(2).enumerate() {
+            assert_eq!(place_at(&metrics, 3, slot.center), index);
+        }
+        assert_eq!(place_at(&metrics, 3, 1e4), 1);
     }
 }

@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use domain::spring::Spring;
+use domain::tap::Tap;
 use platform::apps;
 use platform::compose::RectF;
-use platform::input::{self, KeyWatch, KeyboardLayout};
+use platform::input::{self, KeyUse, KeyWatch, KeyboardLayout};
 use platform::shell::Pixels;
 use platform::text::{Font, Fonts, Text};
 use platform::tray::{self, IconImage, IconKey, Press, TrayHost, TrayIcon};
@@ -22,8 +23,9 @@ use crate::dock::menu::{Command, Row};
 use crate::dock::options::{self, Control, SliderDrag};
 use crate::dock::panel::{self, Entry, Grid, Part, Slot, Widths};
 use crate::dock::scene::{
-    Area, BatteryLook, OptionLook, OptionState, OverflowLook, PanelLook, line_width,
+    Area, BatteryLook, OptionLook, OptionState, OverflowLook, PanelLook, SignLook,
 };
+use crate::dock::status::Sign;
 use crate::dock::worker::Job;
 use crate::dock::{status, style};
 
@@ -33,6 +35,7 @@ pub(super) const PANEL_TIMER: usize = 3;
 pub(super) const LANGUAGE_TIMER: usize = 4;
 pub(super) const GATHER_TIMER: usize = 5;
 pub(super) const SHELL_TIMER: usize = 6;
+pub(super) const COVER_TIMER: usize = 9;
 /// After a key, or after the dock asked for another layout, it reads the layout this much
 /// later: the window in front needs a moment to switch, and typing causes few reads.
 const LANGUAGE_CHECK: Duration = Duration::from_millis(100);
@@ -46,6 +49,8 @@ const TRAY_WAIT: Duration = Duration::from_millis(600);
 const CLOCK_MARGIN: Duration = Duration::from_millis(50);
 /// Windows' own panels, opened from the notification area.
 const QUICK_SETTINGS: &str = "ms-actioncenter:controlcenter/&showFooter=true";
+/// The page of quick settings with the networks in reach.
+const NETWORKS: &str = "ms-availablenetworks:";
 const NOTIFICATIONS: &str = "ms-actioncenter:";
 /// The window class of the quick settings panel.
 const QUICK_SETTINGS_WINDOW: &str = "ControlCenterWindow";
@@ -80,16 +85,19 @@ pub(super) struct Notifications {
     /// The texts at the current scale.
     texts: Option<Texts>,
     clock: (String, String),
+    /// A newer version of the dock is out.
+    pub(super) update_sign: bool,
     /// The battery, the sound and the network as last read.
     pub(super) status: Status,
     /// The widths of the texts, in DIPs.
     widths: Widths,
     /// The keyboard layout of the window in front, as last read.
     language: KeyboardLayout,
-    /// The layouts installed at the last look, and the watch for keys that change
-    /// between them; none is needed for one layout.
+    /// The layouts installed at the last look.
     layouts: Vec<KeyboardLayout>,
+    /// The watch for keys that change between the layouts, and for the Windows key.
     keys: Option<KeyWatch>,
+    windows_key: Tap,
     /// `LANGUAGE_TIMER` is running.
     checking_language: bool,
     slots: Vec<Slot>,
@@ -120,8 +128,10 @@ pub(super) struct Notifications {
 struct Texts {
     arrow_up: Text,
     arrow_down: Text,
-    /// The signs on the quick settings button.
-    status: Vec<Text>,
+    network: SignLook,
+    sound: SignLook,
+    quick_settings: Text,
+    update: Text,
     battery: Option<BatteryLook>,
     time: Text,
     date: Text,
@@ -181,11 +191,13 @@ impl Notifications {
             fonts,
             texts: None,
             clock: platform::clock::now(),
+            update_sign: false,
             status: Status::default(),
             widths: Widths::default(),
             language: input::current(),
             layouts: Vec::new(),
             keys: None,
+            windows_key: Tap::default(),
             checking_language: false,
             slots: Vec::new(),
             grid: Grid::new(0),
@@ -276,14 +288,13 @@ impl Notifications {
 
     /// Lays out the texts for `scale` and arranges the slots and the grid. Returns the
     /// area's width and the room the hidden icons need above it, in DIPs.
-    pub(super) fn lay_out(&mut self, scale: f32) -> (f32, f32) {
+    pub(super) fn lay_out(&mut self, scale: f32, battery_percent: bool) -> (f32, f32) {
         let texts = self.fonts.as_ref().and_then(|fonts| {
             let text = Font {
                 family: style::TEXT_FONT,
                 size: style::TEXT_SIZE * scale,
                 weight: 400,
             };
-            // The time and the layout's name stand side by side and read as one line.
             let strong = Font {
                 size: style::STRONG_SIZE * scale,
                 weight: style::STRONG_WEIGHT,
@@ -295,6 +306,24 @@ impl Notifications {
                 weight: 400,
             };
             let name = |name: String| fonts.layout(&name, strong).ok();
+            // Regular, so it stays quieter than the time.
+            let plain = Font {
+                size: style::STRONG_SIZE * scale,
+                ..text
+            };
+            let letters = |name: String| fonts.layout(&name, plain).ok();
+            let sign = |sign: Sign| {
+                let glyph = |glyph: Option<&str>| {
+                    glyph
+                        .map(|glyph| fonts.layout(glyph, icon(style::ICON_SIZE)))
+                        .transpose()
+                        .ok()
+                };
+                Some(SignLook {
+                    faint: glyph(sign.faint)?,
+                    lit: glyph(sign.lit)?,
+                })
+            };
             let (time, date) = &self.clock;
             Some(Texts {
                 arrow_up: fonts
@@ -303,15 +332,22 @@ impl Notifications {
                 arrow_down: fonts
                     .layout(style::ARROW_DOWN_GLYPH, icon(style::ARROW_SIZE))
                     .ok()?,
-                status: self
-                    .status
-                    .signs()
-                    .into_iter()
-                    .map(|sign| fonts.layout(sign, icon(style::ICON_SIZE)).ok())
-                    .collect::<Option<_>>()?,
+                network: sign(self.status.network_sign())?,
+                sound: sign(self.status.sound_sign())?,
+                quick_settings: fonts
+                    .layout(style::QUICK_SETTINGS_GLYPH, icon(style::ICON_SIZE))
+                    .ok()?,
+                update: fonts
+                    .layout(style::UPDATE_GLYPH, icon(style::ICON_SIZE))
+                    .ok()?,
                 battery: match self.status.battery() {
                     Some(battery) => {
                         let supply = status::supply(&battery);
+                        let percent = if battery_percent {
+                            Some(name(format!("{}%", battery.percent))?)
+                        } else {
+                            None
+                        };
                         Some(BatteryLook {
                             charge: f32::from(battery.percent.min(100)) / 100.0,
                             fill: style::battery_fill(supply),
@@ -325,15 +361,15 @@ impl Notifications {
                                 }
                                 None => None,
                             },
-                            percent: fonts
-                                .layout(
-                                    &battery.percent.to_string(),
-                                    Font {
-                                        size: style::BATTERY_TEXT * scale,
-                                        ..strong
-                                    },
-                                )
-                                .ok()?,
+                            // Of the widest digits, so the area stays put as it changes.
+                            percent_width: match &percent {
+                                Some(percent) => {
+                                    percent.width.max(name("88%".into())?.width)
+                                        + style::BATTERY_SPACE * scale
+                                }
+                                None => 0.0,
+                            },
+                            percent,
                         })
                     }
                     None => None,
@@ -348,13 +384,13 @@ impl Notifications {
                         },
                     )
                     .ok()?,
-                language: self.language.short_name().and_then(name),
+                language: self.language.short_name().and_then(letters),
                 // The widest of them all, so the clock stays put when the layout changes.
                 language_width: self
                     .layouts
                     .iter()
                     .chain([&self.language])
-                    .filter_map(|layout| Some(name(layout.short_name()?)?.width))
+                    .filter_map(|layout| Some(letters(layout.short_name()?)?.width))
                     .fold(0.0, f32::max),
                 hint: fonts.layout(style::OVERFLOW_HINT, text).ok()?,
                 gear: fonts
@@ -375,11 +411,10 @@ impl Notifications {
                 .language
                 .as_ref()
                 .map_or(0.0, |_| t.language_width / scale),
-            status: line_width(&t.status, scale) / scale,
-            battery: t
-                .battery
-                .as_ref()
-                .map_or(0.0, |_| style::BATTERY.0 + style::BATTERY_CAP.0),
+            battery: t.battery.as_ref().map_or(0.0, |battery| {
+                battery.percent_width / scale + style::BATTERY.0 + style::BATTERY_CAP.0
+            }),
+            update: self.update_sign,
             clock: t.time.width.max(t.date.width) / scale,
         });
         self.texts = texts;
@@ -429,6 +464,11 @@ impl Notifications {
         self.lay_out_text(glyph, style::ICON_FONT, style::ARROW_SIZE * scale)
     }
 
+    /// A glyph as large as the signs of the area.
+    pub(super) fn sign_glyph(&self, glyph: &str, scale: f32) -> Option<Text> {
+        self.lay_out_text(glyph, style::ICON_FONT, style::ICON_SIZE * scale)
+    }
+
     fn lay_out_text(&self, text: &str, family: &'static str, size: f32) -> Option<Text> {
         let font = Font {
             family,
@@ -436,6 +476,17 @@ impl Notifications {
             weight: 400,
         };
         self.fonts.as_ref()?.layout(text, font).ok()
+    }
+
+    /// Whether the tray icons have come and are drawn.
+    pub(super) fn knows_tray(&self) -> bool {
+        !self.icons.is_empty()
+            && self.pending.is_none()
+            && self.pixels.values().all(|(_, pixels)| pixels.is_some())
+    }
+
+    pub(super) fn stop_watching_keys(&mut self) {
+        self.keys = None;
     }
 
     /// Sorts the icons into shown and hidden by the setting.
@@ -590,7 +641,10 @@ impl Dock {
             } else {
                 &texts.arrow_up
             },
-            status: &texts.status,
+            network: &texts.network,
+            sound: &texts.sound,
+            quick_settings: &texts.quick_settings,
+            update: &texts.update,
             battery: texts.battery.as_ref(),
             language: texts.language.as_ref(),
             time: &texts.time,
@@ -800,7 +854,15 @@ impl Dock {
             }
             // Sliders show where they are by their knob; only what is clicked is lit.
             Hit::Option(
-                control @ (Control::Back | Control::Magnification | Control::Autostart),
+                control @ (Control::Back
+                | Control::Magnification
+                | Control::RecycleBin
+                | Control::BatteryPercent
+                | Control::WindowsKey
+                | Control::AltTab
+                | Control::CheckUpdates
+                | Control::IdleUpdates
+                | Control::Autostart),
             ) => {
                 let (top, bottom) = control.span();
                 Some((
@@ -1039,7 +1101,7 @@ impl Dock {
                 .slots
                 .get(slot)
                 .map(|slot| slot.part)
-                .filter(|part| matches!(part, Part::QuickSettings | Part::Clock)),
+                .filter(|part| matches!(part, Part::Network | Part::QuickSettings | Part::Clock)),
             _ => None,
         };
         let closes = self.notifications.panel.pressed(panel_button);
@@ -1106,6 +1168,27 @@ impl Dock {
             (Hit::Option(Control::Magnification), Button::Left, true) => {
                 return self.toggle_magnification(window);
             }
+            (Hit::Option(Control::RecycleBin), Button::Left, true) => {
+                return self.toggle_bin(window);
+            }
+            (Hit::Option(Control::BatteryPercent), Button::Left, true) => {
+                return self.toggle_battery_percent(window);
+            }
+            (Hit::Option(Control::WindowsKey), Button::Left, true) => {
+                return self.toggle_windows_key(window);
+            }
+            (Hit::Option(Control::AltTab), Button::Left, true) => {
+                return self.toggle_alt_tab(window);
+            }
+            (Hit::Option(Control::CheckUpdates), Button::Left, true) => {
+                return self.toggle_update_check(window);
+            }
+            (Hit::Option(Control::IdleUpdates), Button::Left, true) => {
+                if self.option_enabled(Control::IdleUpdates) {
+                    self.toggle_idle_updates();
+                }
+                return;
+            }
             (Hit::Option(Control::Autostart), Button::Left, true) => {
                 return self.toggle_autostart();
             }
@@ -1122,16 +1205,19 @@ impl Dock {
             }
             // A second click on the button closes its panel, as on the taskbar: the panel
             // closes itself on the press, and is not opened again on the release.
-            (Part::QuickSettings | Part::Clock, Button::Left, true)
+            (Part::Network | Part::QuickSettings | Part::Clock, Button::Left, true)
                 if self.notifications.dismissing.take() == Some(part) => {}
             (Part::QuickSettings, Button::Left, true) => {
                 self.open_panel(window, part, QUICK_SETTINGS)
             }
+            (Part::Network, Button::Left, true) => self.open_panel(window, part, NETWORKS),
             (Part::Clock, Button::Left, true) => self.open_panel(window, part, NOTIFICATIONS),
             (Part::Language, Button::Left, true) => self.next_language(window),
             (Part::Language, Button::Right, true) => self.language_menu(window, hit),
+            (Part::Update, _, true) => self.update_menu(window),
             (Part::Battery, _, true) => self.ask_power_mode(),
-            (Part::QuickSettings, Button::Right, true) => self.quick_menu(window),
+            (Part::Network, Button::Right, true) => self.network_menu(window),
+            (Part::Sound, _, true) => self.ask_mixer(),
             (_, Button::Right, true) => self.area_menu(window, point),
             (Part::Tray(_), Button::Left, true) => {}
         }
@@ -1177,7 +1263,7 @@ impl Dock {
             name: name.to_owned(),
         });
         self.notifications.panel.opened(part, Instant::now());
-        if part == Part::QuickSettings {
+        if part != Part::Clock {
             self.notifications.focus_tries = PANEL_FOCUS_TRIES;
             window.set_timer(PANEL_TIMER, PANEL_FOCUS_EVERY);
         } else {
@@ -1322,12 +1408,19 @@ impl Dock {
     pub(super) fn update_language(&mut self, window: WindowRef) {
         window.kill_timer(LANGUAGE_TIMER);
         self.notifications.checking_language = false;
-        let others = self.watch_keys(window);
+        let others = self.read_layouts(window);
         let current = input::current();
         if others || current != self.notifications.language {
             self.notifications.language = current;
             self.relayout(window);
         }
+    }
+
+    /// Reads what decides the area's width, for the first picture.
+    pub(super) fn read_area(&mut self, window: WindowRef) {
+        self.read_layouts(window);
+        self.notifications.language = input::current();
+        self.notifications.status.read_first();
     }
 
     /// Reads the layout in a moment, once for all the keys pressed until then.
@@ -1338,15 +1431,51 @@ impl Dock {
         }
     }
 
-    /// Hears of keys while there is more than one layout to switch between. Returns whether
-    /// the installed layouts are others than before.
-    fn watch_keys(&mut self, window: WindowRef) -> bool {
+    /// Answers a key used in any program: it may have changed the layout, and a Windows key
+    /// pressed alone opens or closes the launchpad (ADR 0010).
+    pub(super) fn key_used(&mut self, window: WindowRef, key: KeyUse) {
+        // Under a game nobody sees the layout; it is read when the dock is back.
+        if self.notifications.layouts.len() > 1 && !self.covered {
+            self.check_language_soon(window);
+        }
+        if !self.settings.windows_key {
+            return;
+        }
+        let tap = &mut self.notifications.windows_key;
+        match key {
+            KeyUse::WindowsDown => {
+                let combined = input::modifier_held();
+                tap.down(combined);
+                if !combined {
+                    input::send_no_key();
+                }
+            }
+            KeyUse::OtherDown => tap.other_down(),
+            KeyUse::WindowsUp => {
+                if tap.up() && !self.is_carrying() {
+                    input::send_no_key();
+                    self.click_launchpad();
+                }
+            }
+            KeyUse::OtherUp => {}
+        }
+    }
+
+    /// Reads which layouts are installed. Returns whether they are others than before.
+    fn read_layouts(&mut self, window: WindowRef) -> bool {
         let layouts = input::installed().unwrap_or_default();
         if layouts == self.notifications.layouts {
             return false;
         }
         self.notifications.layouts = layouts;
-        if self.notifications.layouts.len() < 2 {
+        self.watch_keys(window);
+        true
+    }
+
+    /// Hears of keys while there is more than one layout to switch between or the Windows key
+    /// opens the launchpad.
+    pub(super) fn watch_keys(&mut self, window: WindowRef) {
+        if self.notifications.layouts.len() < 2 && !self.settings.windows_key {
             self.notifications.keys = None;
         } else if self.notifications.keys.is_none() {
             match KeyWatch::new(window) {
@@ -1354,7 +1483,6 @@ impl Dock {
                 Err(error) => self.log.warn(format_args!("{error}")),
             }
         }
-        true
     }
 
     /// Switches the window in front to the next installed layout, as Win+Space does.

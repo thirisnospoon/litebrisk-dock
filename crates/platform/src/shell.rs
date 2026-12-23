@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{
@@ -31,7 +32,7 @@ use windows::Win32::UI::Shell::{
     ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{GUID, HSTRING, Interface, PCWSTR, PWSTR};
+use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR, PWSTR};
 
 use crate::error::Context;
 use crate::{Error, Result};
@@ -214,12 +215,25 @@ fn item(name: &str) -> Result<IShellItem2> {
         .context("find the shell item")
 }
 
+/// Waits, for a short time, when the shell is still getting the image ready.
 fn item_image(item: &IShellItem2, size: u32, kind: SIIGBF) -> Result<Pixels> {
+    /// The `windows` crate has it only among the calls of the URL moniker library.
+    const E_PENDING: HRESULT = HRESULT(0x8000_000A_u32 as i32);
+    const WAIT: Duration = Duration::from_millis(20);
+    const ATTEMPTS: usize = 25;
     let factory: IShellItemImageFactory = item.cast().context("find the item's image")?;
     let edge = size as i32;
     // SAFETY: plain values; the returned bitmap is owned below.
-    let bitmap = unsafe { factory.GetImage(SIZE { cx: edge, cy: edge }, kind) }
-        .context("get the item's image")?;
+    let image = || unsafe { factory.GetImage(SIZE { cx: edge, cy: edge }, kind) };
+    let mut bitmap = image();
+    for _ in 1..ATTEMPTS {
+        match &bitmap {
+            Err(error) if error.code() == E_PENDING => std::thread::sleep(WAIT),
+            _ => break,
+        }
+        bitmap = image();
+    }
+    let bitmap = bitmap.context("get the item's image")?;
     let bitmap = Bitmap(bitmap);
     read_pixels(&bitmap)
 }

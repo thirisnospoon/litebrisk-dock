@@ -2,31 +2,28 @@
 
 use platform::shell::Pixels;
 
-/// The dock's item that opens the launchpad: nine squares on a rounded plate.
+/// The dock's item that opens the launchpad: nine white squares on a plate that
+/// goes from blue to violet.
 pub(crate) fn icon(size: u32) -> Pixels {
     let edge = size as f32;
     // Room around the plate, as program icons have.
     let margin = edge * 0.04;
     let plate = edge - 2.0 * margin;
-    let square = plate * 0.17;
-    let gap = plate * 0.09;
+    let square = edge * 0.14;
+    let gap = edge * 0.06;
     let first = (edge - 3.0 * square - 2.0 * gap) / 2.0;
     let mut data = Vec::with_capacity(size as usize * size as usize * 4);
     for y in 0..size {
         for x in 0..size {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            let cover = coverage(px, py, margin, margin, plate, plate * 0.23);
-            let down = py / edge;
-            let mut color = [
-                mix(128.0, 78.0, down),
-                mix(104.0, 60.0, down),
-                mix(96.0, 54.0, down),
-            ];
+            let cover = coverage(px, py, margin, margin, plate, edge * 0.22);
+            let across = ((px + py - 2.0 * margin) / (2.0 * plate)).clamp(0.0, 1.0);
+            let mut color = [255.0, mix(141.0, 77.0, across), mix(91.0, 138.0, across)];
             let cell = |p: f32| {
                 let at = ((p - first) / (square + gap)).floor().clamp(0.0, 2.0);
                 first + at * (square + gap)
             };
-            let dot = coverage(px, py, cell(px), cell(py), square, square * 0.32) * 0.94;
+            let dot = coverage(px, py, cell(px), cell(py), square, square * 0.32);
             for channel in &mut color {
                 *channel = mix(*channel, 255.0, dot);
             }
@@ -124,7 +121,10 @@ mod tests {
             let pixels = icon.data.as_chunks::<4>().0;
             assert!(pixels.iter().all(|p| p[..3].iter().all(|c| *c <= p[3])));
             let middle = pixels[(size / 2 * size + size / 2) as usize];
-            assert!(middle[0] > 200, "a light square in the middle");
+            assert!(
+                middle.iter().all(|channel| *channel > 200),
+                "a white square in the middle"
+            );
         }
     }
 

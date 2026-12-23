@@ -28,6 +28,14 @@ impl RectPx {
     }
 
     #[must_use]
+    pub fn center(&self) -> PointPx {
+        PointPx {
+            x: self.left + self.width() / 2,
+            y: self.top + self.height() / 2,
+        }
+    }
+
+    #[must_use]
     pub fn contains(&self, point: PointPx) -> bool {
         point.x >= self.left && point.x < self.right && point.y >= self.top && point.y < self.bottom
     }
