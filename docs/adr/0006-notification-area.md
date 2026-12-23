@@ -77,6 +77,23 @@ program's process. Icon images are copied from the program's `HICON` when it is 
 changed and drawn into pixels on the shell thread. Hidden icons (`NIS_HIDDEN`) are not
 shown.
 
+### Badges and progress
+
+A program puts a badge or progress on its taskbar button with `ITaskbarList3`. That sends its
+messages to a window named by the property `TaskbandHWND` of the first `Shell_TrayWnd`, which is
+the dock's. The dock sets the property to a hidden window of its own, on the tray thread. It
+notes the badge, the progress and its state for each window (messages `WM_USER` + 79, 64 and 65)
+and passes every message on to the window that Explorer's `Shell_TrayWnd` names. Six of the
+messages carry a block of memory made for the receiver; the dock copies it into one made for
+Explorer and frees the first.
+
+The badge shows in the corner of the app's icon and the progress as a bar over its lower edge,
+blue, orange when paused and red when it failed, with the state in words in the label. A program
+that is busy without a known end has a bar that stands still, so the dock stays idle.
+
+Once after its start the dock posts `TaskbarButtonCreated` to the windows that were open before
+it, which is what Explorer sends for a new button, so programs put their marks on again.
+
 ### Clock and quick settings
 
 The clock shows the time and the short date in the user's format (`GetTimeFormatEx`,
@@ -144,6 +161,11 @@ whether a panel is open, so the dock follows it from its own activation (`dock::
   appbar work.
 - The layout of the appbar message is shell32's own and undocumented. If a Windows update
   changes it, the work area stops following the dock's size.
+- A program found Explorer's window before the dock started and keeps it: its badge and progress
+  do not show until it starts again. Store apps give their badges to Windows another way, and
+  those do not show either.
+- The messages behind `ITaskbarList3` are undocumented. If a Windows update changes them, the
+  marks stop showing; programs do not notice.
 - The tray window cannot be created: the area shows the clock and the button, and the log
   says why.
 
@@ -157,6 +179,11 @@ would send for a click. The block that comes with a full-screen change is freed 
 can be mapped as one made for the dock: freeing deletes the atom that names it, and another
 program could send the number of someone else's. Balloon notifications are not shown by the
 dock; they still reach Explorer, which shows them as Windows notifications.
+
+The messages for badges and progress come from any program as well, and name any window. Marks
+are kept for 256 windows at most, a badge is copied like a tray icon, a block is copied up to
+64 KB and only to the end of its mapping, and a number that names no block made for the dock is
+passed on as it is.
 
 ## Verified on this machine
 

@@ -18,14 +18,14 @@ use std::thread;
 use platform::process::{Child, Job};
 use platform::shell::{self, Apartment, Pixels};
 
-use super::icons::Key;
+use super::icons::{Key, shell_name};
 
 pub(crate) const ICONS: &str = "--icons";
 /// Threads that load icons. The shell takes tens of milliseconds for one it has not shown
 /// lately and works on several at once; more than four gain little.
 const LOADERS: usize = 4;
 /// Ids are paths or shorter.
-const MAX_ID: u32 = 4096;
+pub(super) const MAX_ID: u32 = 4096;
 const MAX_EDGE: u32 = 256;
 
 /// An answer: the icon, or that there is none.
@@ -144,7 +144,7 @@ fn load(wanted: &Mutex<Receiver<Key>>) {
         let Ok(key) = lock(wanted).recv() else {
             return;
         };
-        let icon = shell::icon(&shell::program_item(&key.0), key.1).ok();
+        let icon = shell::icon(&shell_name(&key.0), key.1).ok();
         let answer = encode_answer(&key, icon.as_ref());
         let mut output = io::stdout().lock();
         if output

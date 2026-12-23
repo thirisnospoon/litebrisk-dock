@@ -34,6 +34,19 @@ All notable changes are listed here. The project follows
   A click downloads and installs it, and the new dock takes over from the old one without the
   taskbar coming back. It can also install by itself while nobody uses the PC. Both are off
   until you turn them on in Dock settings.
+- Every monitor has a dock with the same apps, with the notification area on the main one. The
+  switch is in Dock settings.
+- Badges and progress that programs put on their taskbar button show on their icon in the dock.
+- Drop files on an app in the dock to open them with it.
+- The menu of an app has New window, Run as administrator, Show in folder and the files it opened
+  last. A middle click opens another window.
+- Apps that are not pinned come back to the place you dragged them to.
+- Launchpad: the search also finds your files and pages of Windows' settings, and works out sums.
+- Launchpad: a power button with Lock, Sleep, Sign out, Restart and Shut down.
+- The battery's menu has a slider for the brightness of the PC's own screen and Keep awake.
+- A click in the bottom right corner shows the desktop.
+- Win+1 to 9 open apps by their place in the dock and Win+T moves over it with the arrows. Off by
+  default; the switch is in Dock settings.
 - Fixed: an icon dragged along the dock jumped back to its place while it was still held.
 - The dock appears with its icons at once after sign-in, without parts coming in one by one.
 

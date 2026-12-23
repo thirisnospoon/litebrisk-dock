@@ -72,6 +72,8 @@ pub(super) enum View {
 /// The notification area's state.
 pub(super) struct Notifications {
     /// `None` when the tray window could not be made; the clock and the button still show.
+    /// This dock has no notification area: it is on another monitor than the main one.
+    pub(super) absent: bool,
     pub(super) host: Option<TrayHost>,
     icons: Vec<TrayIcon>,
     /// Each icon's lasting name, by the index in `icons`.
@@ -159,6 +161,8 @@ pub(super) enum Hit {
     Footer,
     /// A row of the settings.
     Option(Control),
+    /// The corner of the screen past the area: shows the desktop.
+    Corner,
 }
 
 /// An icon held with the left button. It is a click until the pointer moves past the
@@ -182,6 +186,7 @@ enum Target {
 impl Notifications {
     pub(super) fn new(fonts: Option<Fonts>) -> Self {
         Self {
+            absent: false,
             host: None,
             icons: Vec::new(),
             names: Vec::new(),
@@ -270,6 +275,15 @@ impl Notifications {
         }
     }
 
+    pub(super) fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// The Windows key being held now is part of a combination.
+    pub(super) fn windows_key_combined(&mut self) {
+        self.windows_key.other_down();
+    }
+
     /// The icon at a slot or a cell.
     fn icon_at(&self, hit: Hit) -> Option<usize> {
         let entry = match hit {
@@ -278,7 +292,7 @@ impl Notifications {
                 _ => return None,
             },
             Hit::Cell(cell) => *self.hidden_entries().get(cell)?,
-            Hit::Overflow | Hit::Footer | Hit::Option(_) => return None,
+            Hit::Overflow | Hit::Footer | Hit::Option(_) | Hit::Corner => return None,
         };
         match entry {
             Entry::Icon(index) => Some(index),
@@ -289,7 +303,8 @@ impl Notifications {
     /// Lays out the texts for `scale` and arranges the slots and the grid. Returns the
     /// area's width and the room the hidden icons need above it, in DIPs.
     pub(super) fn lay_out(&mut self, scale: f32, battery_percent: bool) -> (f32, f32) {
-        let texts = self.fonts.as_ref().and_then(|fonts| {
+        let fonts = self.fonts.as_ref().filter(|_| !self.absent);
+        let texts = fonts.and_then(|fonts| {
             let text = Font {
                 family: style::TEXT_FONT,
                 size: style::TEXT_SIZE * scale,
@@ -418,7 +433,11 @@ impl Notifications {
             clock: t.time.width.max(t.date.width) / scale,
         });
         self.texts = texts;
-        let (slots, width) = panel::arrange(self.shown_entries().len(), self.widths);
+        let (slots, width) = if self.texts.is_some() {
+            panel::arrange(self.shown_entries().len(), self.widths)
+        } else {
+            (Vec::new(), 0.0)
+        };
         let grid = Grid::new(self.hidden_entries().len());
         if slots != self.slots || grid != self.grid {
             self.hover = None;
@@ -804,6 +823,10 @@ impl Dock {
                 });
             }
         }
+        let corner = self.corner();
+        if x >= corner.left && x < corner.right && y >= corner.top && y < corner.bottom {
+            return Some(Hit::Corner);
+        }
         let inside = x >= geometry.panel_left
             && x < geometry.panel_right
             && y >= geometry.panel_top
@@ -813,6 +836,23 @@ impl Dock {
         }
         let along = (x - geometry.panel_left) / geometry.scale;
         panel::slot_at(&self.notifications.slots, along).map(Hit::Slot)
+    }
+
+    /// The end of the strip right of the notification area, down to the corner of the screen.
+    /// Empty without an area.
+    pub(super) fn corner(&self) -> RectF {
+        let geometry = &self.geometry;
+        let shown = geometry.panel_right > geometry.panel_left;
+        RectF {
+            left: geometry.panel_right,
+            top: geometry.panel_top,
+            right: if shown {
+                geometry.window.width() as f32
+            } else {
+                geometry.panel_right
+            },
+            bottom: geometry.window.height() as f32,
+        }
     }
 
     /// The highlight's rectangle for a hit, in the coordinates of its area.
@@ -856,10 +896,12 @@ impl Dock {
             Hit::Option(
                 control @ (Control::Back
                 | Control::Magnification
+                | Control::EveryMonitor
                 | Control::RecycleBin
                 | Control::BatteryPercent
                 | Control::WindowsKey
                 | Control::AltTab
+                | Control::DockKeys
                 | Control::CheckUpdates
                 | Control::IdleUpdates
                 | Control::Autostart),
@@ -868,6 +910,18 @@ impl Dock {
                 Some((
                     Area::Overflow,
                     self.row_highlight(options::WIDTH, top, bottom),
+                ))
+            }
+            Hit::Corner => {
+                let corner = self.corner();
+                Some((
+                    Area::Panel,
+                    RectF {
+                        left: corner.left + (2.0 * scale).round(),
+                        right: corner.right - (2.0 * scale).round(),
+                        bottom: geometry.background_bottom,
+                        ..corner
+                    },
                 ))
             }
             Hit::Option(_) | Hit::Overflow => None,
@@ -921,10 +975,12 @@ impl Dock {
         }
         // Over the language the window in front keeps the focus: that is the window whose
         // layout a click changes.
-        let on_language = hover.is_some_and(|hit| self.part_at(hit) == Some(Part::Language));
+        // Likewise over the corner: taking the focus would undo a shown desktop.
+        let passes = hover
+            .is_some_and(|hit| hit == Hit::Corner || self.part_at(hit) == Some(Part::Language));
         self.set_activatable(
             window,
-            (hover.is_some() && !on_language) || self.notifications.open,
+            (hover.is_some() && !passes) || self.notifications.open,
         );
     }
 
@@ -972,6 +1028,7 @@ impl Dock {
                     bottom: y + half,
                 })
             }
+            Hit::Corner => Some(self.corner()),
             Hit::Footer | Hit::Option(_) | Hit::Overflow => None,
         }
     }
@@ -1168,6 +1225,9 @@ impl Dock {
             (Hit::Option(Control::Magnification), Button::Left, true) => {
                 return self.toggle_magnification(window);
             }
+            (Hit::Option(Control::EveryMonitor), Button::Left, true) => {
+                return self.toggle_every_monitor();
+            }
             (Hit::Option(Control::RecycleBin), Button::Left, true) => {
                 return self.toggle_bin(window);
             }
@@ -1180,6 +1240,11 @@ impl Dock {
             (Hit::Option(Control::AltTab), Button::Left, true) => {
                 return self.toggle_alt_tab(window);
             }
+            (Hit::Option(Control::DockKeys), Button::Left, true) => {
+                return self.toggle_dock_keys(window);
+            }
+            (Hit::Corner, Button::Left, true) => return self.submit(Job::ShowDesktop),
+            (Hit::Corner, Button::Right, true) => return self.area_menu(window, point),
             (Hit::Option(Control::CheckUpdates), Button::Left, true) => {
                 return self.toggle_update_check(window);
             }
@@ -1194,33 +1259,59 @@ impl Dock {
             }
             _ => return,
         };
-        let Some(part) = self.notifications.slots.get(slot).map(|slot| slot.part) else {
+        if over {
+            self.release_slot(window, slot, button);
+        }
+    }
+
+    /// Does what a click on a slot does that holds no tray icon.
+    pub(super) fn release_slot(&mut self, window: WindowRef, slot: usize, button: Button) {
+        let hit = Hit::Slot(slot);
+        if self.notifications.icon_at(hit).is_some() {
+            // Only from the keyboard: a click has been told to the program already.
+            return self.click_tray_icon(hit, button);
+        }
+        let Some(part) = self.part_at(hit) else {
             return;
         };
-        match (part, button, over) {
-            (_, _, false) => {}
-            (Part::Arrow, Button::Left, true) => {
+        match (part, button) {
+            (Part::Arrow, Button::Left) => {
                 let open = !self.notifications.open;
                 self.set_overflow_open(window, open);
             }
             // A second click on the button closes its panel, as on the taskbar: the panel
             // closes itself on the press, and is not opened again on the release.
-            (Part::Network | Part::QuickSettings | Part::Clock, Button::Left, true)
+            (Part::Network | Part::QuickSettings | Part::Clock, Button::Left)
                 if self.notifications.dismissing.take() == Some(part) => {}
-            (Part::QuickSettings, Button::Left, true) => {
-                self.open_panel(window, part, QUICK_SETTINGS)
+            (Part::QuickSettings, Button::Left) => self.open_panel(window, part, QUICK_SETTINGS),
+            (Part::Network, Button::Left) => self.open_panel(window, part, NETWORKS),
+            (Part::Clock, Button::Left) => self.open_panel(window, part, NOTIFICATIONS),
+            (Part::Language, Button::Left) => self.next_language(window, apps::foreground()),
+            (Part::Language, Button::Right) => self.language_menu(window, hit),
+            (Part::Update, _) => self.update_menu(window),
+            (Part::Battery, _) => self.ask_power_mode(),
+            (Part::Network, Button::Right) => self.network_menu(window),
+            (Part::Sound, _) => self.ask_mixer(),
+            (_, Button::Right) => {
+                let at = self.screen_point(hit).x - self.geometry.window.left;
+                self.area_menu(window, PointPx { x: at, y: 0 });
             }
-            (Part::Network, Button::Left, true) => self.open_panel(window, part, NETWORKS),
-            (Part::Clock, Button::Left, true) => self.open_panel(window, part, NOTIFICATIONS),
-            (Part::Language, Button::Left, true) => self.next_language(window),
-            (Part::Language, Button::Right, true) => self.language_menu(window, hit),
-            (Part::Update, _, true) => self.update_menu(window),
-            (Part::Battery, _, true) => self.ask_power_mode(),
-            (Part::Network, Button::Right, true) => self.network_menu(window),
-            (Part::Sound, _, true) => self.ask_mixer(),
-            (_, Button::Right, true) => self.area_menu(window, point),
-            (Part::Tray(_), Button::Left, true) => {}
+            (Part::Tray(_), Button::Left) => {}
         }
+    }
+
+    fn click_tray_icon(&self, hit: Hit, button: Button) {
+        let Some(index) = self.notifications.icon_at(hit) else {
+            return;
+        };
+        let (down, up) = match button {
+            Button::Left => (Press::LeftDown, Press::LeftUp),
+            Button::Right => (Press::RightDown, Press::RightUp),
+        };
+        let at = self.screen_point(hit);
+        let icon = &self.notifications.icons[index];
+        tray::press(icon, down, at);
+        tray::press(icon, up, at);
     }
 
     /// The screen point a program is told its icon was clicked at: the icon's center.
@@ -1242,6 +1333,10 @@ impl Dock {
                 let (x, y) = self.notifications.grid.center(cell);
                 (rect.left + x * scale, rect.top + y * scale)
             }
+            Hit::Corner => {
+                let corner = self.corner();
+                (corner.left, corner.top)
+            }
             Hit::Overflow | Hit::Footer | Hit::Option(_) => {
                 let rect = self.overflow_rect();
                 (rect.left, rect.top)
@@ -1261,6 +1356,7 @@ impl Dock {
         };
         worker.submit(Job::Launch {
             name: name.to_owned(),
+            elevated: false,
         });
         self.notifications.panel.opened(part, Instant::now());
         if part != Part::Clock {
@@ -1406,6 +1502,9 @@ impl Dock {
 
     /// Reads the keyboard layout of the window in front and shows it when it changed.
     pub(super) fn update_language(&mut self, window: WindowRef) {
+        if self.is_side() {
+            return;
+        }
         window.kill_timer(LANGUAGE_TIMER);
         self.notifications.checking_language = false;
         let others = self.read_layouts(window);
@@ -1486,13 +1585,13 @@ impl Dock {
     }
 
     /// Switches the window in front to the next installed layout, as Win+Space does.
-    fn next_language(&mut self, window: WindowRef) {
+    pub(super) fn next_language(&mut self, window: WindowRef, target: Option<apps::WindowId>) {
         let installed = match input::installed() {
             Ok(installed) => installed,
             Err(error) => return self.log.warn(format_args!("{error}")),
         };
         if let Some(next) = input::next(&installed, self.notifications.language) {
-            self.switch_language(window, apps::foreground(), next);
+            self.switch_language(window, target, next);
         }
     }
 
@@ -1554,7 +1653,7 @@ impl Dock {
     }
 
     /// The dock's menu, over the notification area.
-    fn area_menu(&mut self, window: WindowRef, at: PointPx) {
+    pub(super) fn area_menu(&mut self, window: WindowRef, at: PointPx) {
         let rows = vec![Row::new(Command::Exit, "Exit")];
         self.open_menu(window, rows, at.x as f32, self.geometry.panel_top);
     }
@@ -1563,6 +1662,7 @@ impl Dock {
         if let Some(worker) = &self.worker {
             worker.submit(Job::Launch {
                 name: page.to_owned(),
+                elevated: false,
             });
         }
     }

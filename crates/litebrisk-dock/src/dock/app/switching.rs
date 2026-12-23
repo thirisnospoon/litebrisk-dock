@@ -3,41 +3,58 @@
 
 use domain::switching::Command;
 use platform::apps::{self, WindowId};
-use platform::switch_keys::SwitchKeys;
+use platform::taken_keys::{Taken, TakenKeys, Wanted};
 use platform::window::WindowRef;
 
-use super::{Dock, place};
+use super::Dock;
 use crate::dock::switcher::{Candidate, OPEN_AFTER, Opening};
 
 pub(super) const SWITCH_TIMER: usize = 10;
 
 impl Dock {
-    /// Takes Alt+Tab while the setting is on and no program fills the screen.
+    /// Takes Alt+Tab, and Win+1 to 9 and Win+T, while their settings are on and no program
+    /// fills the screen.
     pub(super) fn watch_switching(&mut self, window: WindowRef) {
-        if !self.settings.alt_tab || self.covered {
-            self.switch_keys = None;
-        } else if self.switch_keys.is_none() {
-            match SwitchKeys::new(window) {
-                Ok(keys) => self.switch_keys = Some(keys),
+        let wanted = Wanted {
+            switching: self.settings.alt_tab,
+            shortcuts: self.settings.dock_keys,
+        };
+        if self.covered || self.is_side() || wanted == Wanted::default() {
+            self.taken_keys = None;
+        } else if self.taken_keys.as_ref().map(TakenKeys::wanted) != Some(wanted) {
+            // The old hook goes first, so no key is heard twice.
+            self.taken_keys = None;
+            match TakenKeys::new(window, wanted) {
+                Ok(keys) => self.taken_keys = Some(keys),
                 Err(error) => self.log.warn(format_args!("{error}")),
             }
         }
     }
 
     pub(crate) fn takes_alt_tab(&self) -> bool {
-        self.switch_keys.is_some()
+        self.taken_keys
+            .as_ref()
+            .is_some_and(|keys| keys.wanted().switching)
     }
 
-    pub(crate) fn take_switch_commands(&self) -> Vec<Command> {
-        self.switch_keys
-            .as_ref()
-            .map(SwitchKeys::take)
-            .unwrap_or_default()
+    /// Runs the shortcuts pressed since the last call and returns what is for the switcher.
+    pub(crate) fn take_key_commands(&mut self, window: WindowRef) -> Vec<Command> {
+        let Some(keys) = &self.taken_keys else {
+            return Vec::new();
+        };
+        let mut commands = Vec::new();
+        for taken in keys.take() {
+            match taken {
+                Taken::Switch(command) => commands.push(command),
+                Taken::Shortcut(shortcut) => self.run_shortcut(window, shortcut),
+            }
+        }
+        commands
     }
 
     /// The pointer ended the switch: the keys pressed now are not for it.
     pub(crate) fn end_switch(&self) {
-        if let Some(keys) = &self.switch_keys {
+        if let Some(keys) = &self.taken_keys {
             keys.end();
         }
     }
@@ -54,13 +71,7 @@ impl Dock {
 
     /// Which windows there are to switch between; starts the wait for their pictures.
     pub(crate) fn begin_switch(&mut self, window: WindowRef) -> Option<Opening> {
-        let monitor = match place(&self.settings) {
-            Ok((monitor, _)) => monitor,
-            Err(error) => {
-                self.log.error(format_args!("{error}"));
-                return None;
-            }
-        };
+        let (monitor, _) = self.place()?;
         let front = apps::foreground();
         if let Some(front) = front {
             self.recent.raise(front);
@@ -108,6 +119,13 @@ impl Dock {
         if let Some(front) = apps::foreground() {
             self.recent.raise(front);
         }
+    }
+
+    pub(super) fn toggle_dock_keys(&mut self, window: WindowRef) {
+        self.settings.dock_keys = !self.settings.dock_keys;
+        self.save_settings();
+        self.watch_switching(window);
+        self.show_panel();
     }
 
     pub(super) fn toggle_alt_tab(&mut self, window: WindowRef) {

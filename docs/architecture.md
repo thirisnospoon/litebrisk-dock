@@ -19,12 +19,12 @@ taskbar back from the journal and exits.
 |---|---|---|
 | UI | window messages, layout, composition commits, activating windows on a click | input, shell, shell hook and appbar notifications, a posted result, the compositor clock while animating |
 | shell | loads icons, launches apps, reads what pins name, lists the desktop's windows, draws tray icons, saves settings, asks Task Scheduler about the start at sign-in, reads the sound, the network and the power mode | a request from the UI thread |
-| tray | the notification area's `Shell_TrayWnd` window: receives programs' tray icon messages, forwards them to Explorer, keeps its place first in z-order | a program's tray icon message, a reorder of top-level windows, a claim from the UI thread |
+| tray | the notification area's `Shell_TrayWnd` window: receives programs' tray icon messages, forwards them to Explorer, does the same for badges and progress, keeps its place first in z-order | a program's tray icon message, a reorder of top-level windows, a claim from the UI thread |
 | update | asks GitHub for the latest release, downloads and starts the setup (ADR 0014); exists only while it does so | nothing: it runs once and ends |
-| switch keys | hears Alt+Tab for the dock's switcher (ADR 0013); exists only while that is turned on and no program fills the screen | every key pressed or let go |
+| taken keys | hears Alt+Tab for the dock's switcher (ADR 0013) and Win+1 to 9 and Win+T (ADR 0016); exists only while one of them is turned on and no program fills the screen | every key pressed or let go |
 
 The UI thread never waits on the shell, the disk or the tray thread. While nothing moves it
-blocks in `WaitMessage`. The threads are named (`ui`, `shell`, `tray`, `switch keys`, `update`); every other thread
+blocks in `WaitMessage`. The threads are named (`ui`, `shell`, `tray`, `taken keys`, `update`); every other thread
 in the process is Windows' own (the thread pool, COM, the software rasterizer), and
 `cargo xtask budget` counts them apart.
 
@@ -80,7 +80,7 @@ search are `domain::launchpad`; `launchpad.json` and `launchpad.cache` are read 
 
 ## Monitors and settings
 
-The dock sits on one monitor: the one `settings.json` names by id (`monitor`), else the
+The main dock sits on one monitor: the one `settings.json` names by id (`monitor`), else the
 primary one, and the primary one again while the named monitor is not connected. A monitor
 id is the monitor's device interface path, which stays the same across restarts for the
 same monitor on the same port; the dock writes the connected ids to `logs\dock.log` at
@@ -89,11 +89,15 @@ the dock's monitor that sets them; Dock settings writes to that entry when it se
 value, else to the general one. `magnified_size` and `bottom_margin` are general only. Placement is recomputed when the display configuration
 or a scale changes.
 
+The other monitors have a dock each, a `Dock` with a window of its own and without the
+notification area. `dock::sides` keeps one per monitor, makes their frames in the same loop and
+passes on what the user changes on any of them. ADR 0018 has the rest.
+
 ## Crates
 
 | Crate | Holds | Depends on |
 |---|---|---|
-| `domain` | the magnification layout, springs and their clock, the hop of an icon, the restart policy, matching windows to items, the launchpad's order and search | nothing |
+| `domain` | the magnification layout, springs and their clock, the hop of an icon, the restart policy, matching windows to items, the launchpad's order and search, sums | nothing |
 | `platform` | every Windows API call and every `unsafe` | `domain` |
 | `store` | the data folder, settings, the launchpad's order, the taskbar journal, the log | `domain` |
 | `update` | newer versions: the check, the signature, the download, going back (ADR 0014) | `platform`, `product` |

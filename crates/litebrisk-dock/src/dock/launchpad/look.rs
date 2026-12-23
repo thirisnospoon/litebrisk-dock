@@ -47,6 +47,15 @@ pub(super) const DOT: f32 = 7.0;
 pub(super) const DOT_STEP: f32 = 20.0;
 pub(super) const DOT_OPACITY: f32 = 0.32;
 
+/// The button that turns the PC off, in the corner.
+pub(super) const POWER: f32 = 40.0;
+pub(super) const POWER_MARGIN: f32 = 24.0;
+pub(super) const POWER_GLYPH: &str = "\u{E7E8}";
+pub(super) const POWER_GLYPH_SIZE: f32 = 16.0;
+pub(super) const POWER_OPACITY: f32 = 0.7;
+/// What a sum comes to, between the search field and the grid.
+pub(super) const ANSWER_TOP: f32 = 88.0;
+
 /// An open folder: its cells, the room around them and for its name.
 pub(super) const FOLDER_CELL: (f32, f32) = (136.0, 130.0);
 pub(super) const FOLDER_MOST: (usize, usize) = (5, 3);

@@ -6,9 +6,13 @@ mod bin;
 mod carry;
 mod changeover;
 mod cover;
+mod drops;
+mod keys;
+mod marks;
 mod menu;
 mod options;
 mod previews;
+mod side;
 mod status;
 mod switching;
 mod tip;
@@ -27,23 +31,29 @@ use domain::row::Row as IconRow;
 use domain::spring::Spring;
 use platform::appbar::{AppBar, AppBarNotice};
 use platform::apps::{self, WindowId, WindowWatch};
+use platform::drop_files::FileDrops;
 use platform::monitor::Monitor;
+use platform::recent_files::OpenedBy;
 use platform::recycle_bin;
 use platform::shell::Pixels;
-use platform::switch_keys::SwitchKeys;
+use platform::taken_keys::TakenKeys;
+use platform::taskband::Marks;
 use platform::taskbar::{self, ShowWatch};
 use platform::text::Fonts;
 use platform::window::{Button, Event, Handler, HitRegion, WindowRef};
 use platform::{PointPx, RectPx, event_loop};
 use store::cache::{Cache, CachedIcon};
-use store::{DataDir, Log, Pin, Settings};
+use store::{DataDir, Log, Pin, Place, Settings};
 
 use super::geometry::Geometry;
+use side::Untold;
+pub(crate) use side::{Common, News};
+
 use super::launchpad::{self, Opening, Request};
 use super::scene::{Marked, Presence, Scene, Tiling};
 use super::settings;
 use super::style::{self, Proportions};
-use super::worker::{Done, Job, Running, Worker};
+use super::worker::{Done, Job, Opener, Running, Worker};
 use crate::EXIT_BY_USER;
 use crate::dock::menu::{self as menu_rows, Command, Row};
 use crate::taskbar::TaskbarOwner;
@@ -55,6 +65,7 @@ use attention::Attention;
 use bin::Bin;
 use carry::{Badge, Carry, Flight};
 use changeover::{ARRIVE_TIMER, Changeover};
+use keys::Keyed;
 use menu::Menu;
 use options::Autostart;
 use previews::{PREVIEW_TIMER, Previews};
@@ -130,14 +141,28 @@ pub(crate) struct Dock {
     /// Icons asked for and not here yet, and whether a pin's is other than in the cache.
     icons_awaited: usize,
     icons_changed: bool,
+    /// The monitor of a dock besides the main one; `None` for the main dock.
+    side: Option<String>,
+    /// The other monitors have to be looked at again.
+    sides_stale: bool,
+    untold: Untold,
     /// The launchpad's item was clicked or the Windows key pressed, then.
     launchpad_click: Option<Instant>,
     launchpad_open: bool,
     /// A program fills the monitor and the dock is hidden; and what Explorer said of it.
     covered: bool,
     told_covered: bool,
-    /// Takes Alt+Tab for the dock's switcher; its pictures are due.
-    switch_keys: Option<SwitchKeys>,
+    /// Takes Alt+Tab and the dock's shortcuts from Windows.
+    taken_keys: Option<TakenKeys>,
+    /// What programs put on the buttons of their windows.
+    marks: HashMap<WindowId, Marks>,
+    /// They were asked to put it on again.
+    marks_asked: bool,
+    /// Files may be dropped on the icons.
+    drops: Option<FileDrops>,
+    /// Set while the dock itself has the keyboard.
+    keyed: Option<Keyed>,
+    /// The switcher's pictures are due.
     switch_due: bool,
     /// The windows here, the last used first.
     recent: Recent<WindowId>,
@@ -227,14 +252,28 @@ impl Dock {
         data: Option<DataDir>,
         log: Rc<Log>,
     ) -> platform::Result<Self> {
-        let updates = data.as_ref().map(DataDir::updates);
-        let overridden = data.as_ref().is_some_and(DataDir::is_overridden);
         let settings = match &data {
             Some(data) => settings::load(&data.settings_path(), &log),
             None => settings::defaults(&log),
         };
-        let (monitor, look) = place(&settings)?;
+        let monitor = choose(Monitor::all()?, settings.monitor.as_deref());
+        let look = settings.look(&monitor.id);
         log.info(format_args!("monitors: {}", describe_monitors(&monitor)));
+        Self::on(window, monitor, look, settings, data, None, log)
+    }
+
+    /// A dock on `monitor`; `side` when another one is the main dock.
+    fn on(
+        window: WindowRef,
+        monitor: Monitor,
+        look: store::Look,
+        settings: Settings,
+        data: Option<DataDir>,
+        side: Option<String>,
+        log: Rc<Log>,
+    ) -> platform::Result<Self> {
+        let updates = data.as_ref().map(DataDir::updates);
+        let overridden = data.as_ref().is_some_and(DataDir::is_overridden);
         let proportions = Proportions::new(&look).with_last_apart(settings.recycle_bin);
         let mut items = pinned_items(&settings);
         items.extend(bin_item(&settings));
@@ -245,6 +284,7 @@ impl Dock {
                 None
             }
         });
+        notifications.absent = side.is_some();
         let (panel, overflow) = notifications.lay_out(monitor.scale(), settings.battery_percent);
         let geometry = Geometry::new(&monitor, items.len(), &proportions, panel, overflow);
         let panel_left = geometry.panel_left;
@@ -262,11 +302,18 @@ impl Dock {
             icon_cache: data.as_ref().map(DataDir::icon_cache_path),
             icons_awaited: 0,
             icons_changed: false,
+            sides_stale: side.is_none(),
+            side,
+            untold: Untold::default(),
             launchpad_click: None,
             launchpad_open: false,
             covered: false,
             told_covered: false,
-            switch_keys: None,
+            taken_keys: None,
+            marks: HashMap::new(),
+            marks_asked: false,
+            drops: None,
+            keyed: None,
             switch_due: false,
             recent: Recent::default(),
             taskbar: data.map(|data| TaskbarOwner::new(data.journal())),
@@ -363,14 +410,9 @@ impl Dock {
         if !self.join_shell(window) {
             self.wait_for_shell(window);
         }
-        self.windows = match WindowWatch::new(window) {
-            Ok(watch) => Some(watch),
-            Err(error) => {
-                self.log.warn(format_args!("{error}"));
-                None
-            }
-        };
+        self.watch_windows(window);
         self.watch_switching(window);
+        self.accept_files(window);
         self.request_titles();
         self.update_clock(window);
         self.update_language(window);
@@ -380,6 +422,16 @@ impl Dock {
             "dock started with {} pins",
             self.settings.pins.len()
         ));
+    }
+
+    fn watch_windows(&mut self, window: WindowRef) {
+        self.windows = match WindowWatch::new(window) {
+            Ok(watch) => Some(watch),
+            Err(error) => {
+                self.log.warn(format_args!("{error}"));
+                None
+            }
+        };
     }
 
     /// Takes in what decides how the dock looks, so that it does not change its shape right
@@ -488,6 +540,24 @@ impl Dock {
             && self.carry_settled()
     }
 
+    /// The monitor the dock goes on and how it looks there. `None` when that is not known, or
+    /// for a dock whose monitor is gone, which closes soon.
+    fn place(&self) -> Option<(Monitor, store::Look)> {
+        let monitors = match Monitor::all() {
+            Ok(monitors) => monitors,
+            Err(error) => {
+                self.log.error(format_args!("{error}"));
+                return None;
+            }
+        };
+        let monitor = match &self.side {
+            Some(id) => monitors.into_iter().find(|monitor| monitor.id == *id)?,
+            None => choose(monitors, self.settings.monitor.as_deref()),
+        };
+        let look = self.settings.look(&monitor.id);
+        Some((monitor, look))
+    }
+
     fn build_scene(&mut self, window: WindowRef) {
         let built = Scene::new(window, &self.geometry).and_then(|mut scene| {
             scene.set_items(&tilings(&self.items, &self.icons, &self.attention))?;
@@ -496,6 +566,7 @@ impl Dock {
         match built {
             Ok(scene) => {
                 self.scene = Some(scene);
+                self.show_marks();
                 self.show_panel();
                 self.draw_menu();
                 self.show_carried();
@@ -509,12 +580,8 @@ impl Dock {
     /// Recomputes placement for the monitor the dock belongs on now, which changes when
     /// monitors come and go; rebuilds the scene and reloads icons when sizes changed.
     fn relayout(&mut self, window: WindowRef) {
-        let (monitor, look) = match place(&self.settings) {
-            Ok(placed) => placed,
-            Err(error) => {
-                self.log.error(format_args!("{error}"));
-                return;
-            }
+        let Some((monitor, look)) = self.place() else {
+            return;
         };
         let proportions = Proportions::new(&look).with_last_apart(self.settings.recycle_bin);
         let (panel, overflow) = self
@@ -539,7 +606,10 @@ impl Dock {
             self.panel_edge.set_target(geometry.panel_left);
         }
         self.geometry = geometry;
-        self.monitor = monitor.id;
+        if self.monitor != monitor.id {
+            self.monitor = monitor.id;
+            self.sides_stale = true;
+        }
         if !look.magnification {
             self.hover.set_target(0.0);
         }
@@ -623,7 +693,7 @@ impl Dock {
             }
             self.connect_shell(window);
             self.hide_taskbar();
-            if self.notifications.host.is_none() {
+            if self.notifications.host.is_none() && !self.is_side() {
                 self.start_tray(window);
             }
         }
@@ -818,7 +888,13 @@ impl Dock {
         }
     }
 
-    fn save_settings(&self) {
+    /// Saves the settings and has the other docks take them over.
+    fn save_settings(&mut self) {
+        self.untold.common = true;
+        self.write_settings();
+    }
+
+    fn write_settings(&self) {
         if let (Some(worker), Some(path)) = (&self.worker, &self.settings_path) {
             worker.submit(Job::Save {
                 settings: self.settings.clone(),
@@ -852,7 +928,8 @@ impl Dock {
                 Kind::Running => previous.push((item.key.clone(), pins)),
             }
         }
-        let arranged = arrangement::arrange(&self.pin_keys, &windows, &previous);
+        let known = arrangement::with_absent(&previous, &known_places(&self.settings));
+        let arranged = arrangement::arrange(&self.pin_keys, &windows, &known);
 
         let mut items = pinned_items(&self.settings);
         for (item, ((key, windows), elsewhere)) in items
@@ -926,6 +1003,7 @@ impl Dock {
             self.log.warn(format_args!("{error}"));
             self.scene = None;
         }
+        self.show_marks();
         self.dirty = true;
     }
 
@@ -966,6 +1044,8 @@ impl Dock {
                 self.note_windows();
                 self.rearrange(window);
                 self.prune_attention();
+                self.show_marks();
+                self.ask_marks();
                 if std::mem::take(&mut self.stale) {
                     self.request_windows();
                 }
@@ -1001,7 +1081,9 @@ impl Dock {
                 plugged_in,
                 set,
                 result,
-            } => self.power_mode_answered(window, plugged_in, set, result),
+                brightness,
+            } => self.power_mode_answered(window, plugged_in, set, result, brightness),
+            Done::Recent { name, result } => self.recent_answered(window, &name, result),
             Done::Launch { result: Err(error) } => self.log.warn(format_args!("{error}")),
             Done::Save { result: Err(error) } => self.log.warn(format_args!("{error}")),
             Done::Launch { result: Ok(()) } | Done::Save { result: Ok(()) } => {}
@@ -1069,8 +1151,24 @@ impl Dock {
     }
 
     fn launch(&self, name: String) {
+        self.submit(Job::Launch {
+            name,
+            elevated: false,
+        });
+    }
+
+    fn submit(&self, job: Job) {
         if let Some(worker) = &self.worker {
-            worker.submit(Job::Launch { name });
+            worker.submit(job);
+        }
+    }
+
+    /// Starts the item again, for another window, as a middle click on the taskbar does.
+    fn open_another(&self, index: Option<usize>) {
+        if let Some(item) = index.and_then(|index| self.items.get(index))
+            && matches!(item.kind, Kind::Pin(_) | Kind::Running)
+        {
+            self.launch(item.name.clone());
         }
     }
 
@@ -1079,24 +1177,27 @@ impl Dock {
         self.launchpad_click = Some(Instant::now());
     }
 
-    /// What the launchpad needs, once after its item was clicked.
-    pub(crate) fn take_launchpad_click(&mut self) -> Option<Opening> {
+    /// Where to open the launchpad, once after its item was clicked.
+    pub(crate) fn take_launchpad_click(&mut self) -> Option<Spot> {
         let clicked = self.launchpad_click.take()?;
-        let monitor = match place(&self.settings) {
-            Ok((monitor, _)) => monitor,
-            Err(error) => {
-                self.log.error(format_args!("{error}"));
-                return None;
-            }
-        };
-        Some(Opening {
+        let (monitor, _) = self.place()?;
+        Some(Spot {
             monitor,
             bottom: self.geometry.reserve,
+            clicked,
+        })
+    }
+
+    /// What the launchpad needs to open at a spot of any of the docks.
+    pub(crate) fn opening(&self, spot: Spot) -> Opening {
+        Opening {
+            monitor: spot.monitor,
+            bottom: spot.bottom,
             path: self.launchpad_path.clone(),
             cache: self.launchpad_cache.clone(),
             previous: apps::foreground(),
-            clicked,
-        })
+            clicked: spot.clicked,
+        }
     }
 
     /// Has the launchpad's first opening prepared, when there was none yet.
@@ -1127,16 +1228,18 @@ impl Dock {
         open: bool,
         requests: Vec<Request>,
     ) {
-        if self.launchpad_open != open {
-            self.launchpad_open = open;
-            self.look_for_cover(window);
-        }
+        self.note_launchpad(window, open);
         let Some(worker) = &self.worker else {
             return;
         };
         for request in requests {
             match request {
-                Request::Launch(name) => worker.submit(Job::Launch { name }),
+                Request::Launch(name) => worker.submit(Job::Launch {
+                    name,
+                    elevated: false,
+                }),
+                Request::Reveal(path) => worker.submit(Job::Reveal { path }),
+                Request::End(how) => worker.submit(Job::End(how)),
                 Request::SaveCache(cache) => {
                     if let Some(path) = &self.launchpad_cache {
                         worker.submit(Job::SaveCache {
@@ -1167,7 +1270,7 @@ impl Dock {
             && item.kind == Kind::Running
         {
             item.kind = Kind::Pin(0);
-            self.save_pins();
+            self.save_row();
             self.rearrange(window);
         }
     }
@@ -1183,32 +1286,58 @@ impl Dock {
             } else {
                 self.items.remove(index);
             }
-            self.save_pins();
+            self.save_row();
             self.rearrange(window);
         }
     }
 
-    /// Makes the pins those among the items, in their order, and saves them when that changed
-    /// them.
-    fn save_pins(&mut self) {
+    /// Makes the pins those among the items, in their order, remembers the places of the other
+    /// apps, and saves both when that changed them.
+    fn save_row(&mut self) {
         let mut pins = Vec::new();
         let mut keys = Vec::new();
+        let mut others = Vec::new();
         for item in &mut self.items {
-            if let Kind::Pin(place) = &mut item.kind {
-                *place = pins.len();
-                pins.push(Pin(item.name.clone()));
-                keys.push(item.key.clone());
+            match &mut item.kind {
+                Kind::Pin(place) => {
+                    *place = pins.len();
+                    pins.push(Pin(item.name.clone()));
+                    keys.push(item.key.clone());
+                }
+                Kind::Running => others.push((item.key.clone(), pins.len())),
+                Kind::Launchpad | Kind::RecycleBin => {}
             }
         }
-        if pins == self.settings.pins {
+        let absent: Vec<_> = known_places(&self.settings)
+            .into_iter()
+            .filter(|(key, _)| !keys.iter().any(|pin: &AppKey| pin.same_app(key)))
+            .map(|(key, after)| {
+                let after = arrangement::moved_place(after, &self.settings.pins, &pins);
+                (key, after)
+            })
+            .collect();
+        let places: Vec<Place> = arrangement::with_absent(&others, &absent)
+            .into_iter()
+            .take(store::settings::MAX_PLACES)
+            .map(|(key, after)| Place {
+                app_id: key.app_id().map(str::to_owned),
+                exe: key.exe().map(str::to_owned),
+                after,
+            })
+            .collect();
+        let repinned = pins != self.settings.pins;
+        if !repinned && places == self.settings.places {
             return;
         }
-        self.settings.pins = pins;
-        self.pin_keys = keys;
-        self.pin_generation += 1;
-        // What names the pins' apps may still be on its way, for the pins as they were.
-        if self.pin_keys.iter().any(|key| !key.is_known()) {
-            self.identify_pins();
+        self.settings.places = places;
+        if repinned {
+            self.settings.pins = pins;
+            self.pin_keys = keys;
+            self.pin_generation += 1;
+            // What names the pins' apps may still be on its way, for the pins as they were.
+            if self.pin_keys.iter().any(|key| !key.is_known()) {
+                self.identify_pins();
+            }
         }
         self.save_settings();
     }
@@ -1269,6 +1398,13 @@ impl Dock {
         let has_panel = geometry.panel_right > geometry.panel_left;
         let mut rects = vec![row];
         rects.extend(has_panel.then_some(panel));
+        let corner = self.corner();
+        rects.extend(has_panel.then_some(RectPx {
+            left: corner.left as i32,
+            top: corner.top as i32,
+            right: corner.right as i32,
+            bottom: corner.bottom as i32,
+        }));
         rects.extend((has_panel && self.notifications_open()).then_some(overflow));
         rects.extend(self.menu_is_open().then_some(menu));
         rects.extend(self.tip_region());
@@ -1294,7 +1430,11 @@ impl Dock {
 
     /// The menu of the item under a client point, or of the dock.
     fn show_menu(&mut self, window: WindowRef, at: PointPx) {
-        let index = self.item_at(at);
+        self.show_item_menu(window, self.item_at(at), at.x as f32);
+    }
+
+    /// The menu of the item at `index`, or of the dock at `beside`, in client pixels.
+    fn show_item_menu(&mut self, window: WindowRef, index: Option<usize>, beside: f32) {
         let mut rows = Vec::new();
         if let Some(item) = index.and_then(|index| self.items.get(index)) {
             let name = item.name.clone();
@@ -1305,7 +1445,15 @@ impl Dock {
                     .collect()
             };
             let (listed, close) = menu_rows::window_rows(&titled(&item.windows));
+            let listed_none = listed.is_empty();
             rows = listed;
+            if matches!(item.kind, Kind::Pin(_) | Kind::Running) {
+                let start = item_rows(item);
+                rows.extend(start.into_iter().enumerate().map(|(at, row)| Row {
+                    separated: at == 0 && !listed_none,
+                    ..row
+                }));
+            }
             let pin = match item.kind {
                 Kind::Launchpad => None,
                 Kind::RecycleBin => {
@@ -1333,13 +1481,23 @@ impl Dock {
                 geometry.to_client(slot.center),
                 (geometry.baseline - slot.size * geometry.scale).min(geometry.background_top),
             ),
-            None => (at.x as f32, geometry.background_top),
+            None => (beside, geometry.background_top),
         };
+        let recent = index
+            .and_then(|index| self.items.get(index))
+            .and_then(|item| Some((item.name.clone(), opened_by(item)?)));
         self.open_menu(window, rows, center, top);
+        if let Some((name, by)) = recent {
+            self.ask_recent(name, by);
+        }
     }
 
-    /// Gives the taskbar back and ends the loop.
-    fn exit(&mut self) {
+    /// Gives the taskbar back and ends the loop. A dock besides the main one leaves that to it.
+    pub(crate) fn exit(&mut self) {
+        if self.is_side() {
+            self.untold.exit = true;
+            return;
+        }
         self.close(true);
     }
 
@@ -1400,6 +1558,7 @@ impl Dock {
             _ if self.menu_event(window, &event) => {}
             _ if self.previews_event(window, &event) => {}
             _ if self.carry_event(window, &event) => {}
+            _ if self.keys_event(window, &event) => {}
             // Entering the dock reads the windows again, in case a window event was missed
             // (ADR 0005).
             Event::PointerMove(_) if !self.inside => {
@@ -1444,9 +1603,11 @@ impl Dock {
                 self.dirty = true;
             }
             Event::ButtonUp(Button::Right, point) => self.show_menu(window, point),
+            Event::MiddleClick(point) => self.open_another(self.item_at(point)),
             Event::ButtonDown(Button::Right, _) => {}
             Event::DpiChanged | Event::DisplayChanged => {
                 self.relayout(window);
+                self.sides_stale = !self.is_side();
                 let screen = self.geometry.monitor;
                 self.log.info(format_args!(
                     "display changed: {}x{} at {}%",
@@ -1468,6 +1629,8 @@ impl Dock {
                 }
             }
             Event::Timer(SHELL_TIMER) => self.look_for_shell(window),
+            // The taskbars are the main dock's to hide.
+            Event::AppBar(AppBarNotice::StateChanged) if self.is_side() => self.reserve_edge(),
             Event::TaskbarShown | Event::AppBar(AppBarNotice::StateChanged) => {
                 if taskbar::is_visible() {
                     self.log.info(format_args!("the taskbar was shown again"));
@@ -1490,7 +1653,9 @@ impl Dock {
                 self.poll_updates(window);
                 self.poll_status();
                 self.poll_tray(window);
+                self.poll_marks(window);
             }
+            Event::FilesDragged => self.files_dragged(window),
             Event::WindowFlashed(flashed) => self.window_flashed(window, flashed),
             Event::WindowsChanged => {
                 self.look_for_cover(window);
@@ -1533,9 +1698,9 @@ impl Dock {
             | Event::Deactivated
             | Event::Key(_)
             | Event::Text(_)
-            | Event::MiddleClick(_)
             | Event::CaptureLost => {}
             // Asked now, so the answer is there when the end is decided.
+            Event::SessionEnding | Event::SessionEnd { ending: true } if self.is_side() => {}
             Event::SessionEnding => self.ask_autostart(None),
             Event::SessionEnd { ending: true } => self.end_session(window),
             Event::CloseRequested => self.exit(),
@@ -1559,6 +1724,17 @@ fn pinned_items(settings: &Settings) -> Vec<Item> {
         .collect()
 }
 
+/// Where the user last left the apps that are not pinned.
+fn known_places(settings: &Settings) -> Vec<(AppKey, usize)> {
+    let places = settings.places.iter();
+    places
+        .map(|place| {
+            let key = AppKey::new(place.app_id.as_deref(), place.exe.as_deref());
+            (key, place.after)
+        })
+        .collect()
+}
+
 /// The recycle bin's item, when the user has it on the dock. It comes last.
 fn bin_item(settings: &Settings) -> Option<Item> {
     settings.recycle_bin.then(|| Item {
@@ -1567,6 +1743,45 @@ fn bin_item(settings: &Settings) -> Option<Item> {
         key: AppKey::default(),
         windows: Vec::new(),
         elsewhere: Vec::new(),
+    })
+}
+
+/// What the menu of an app offers for starting it.
+fn item_rows(item: &Item) -> Vec<Row> {
+    let mut rows = Vec::new();
+    if item.running() {
+        rows.push(Row::new(Command::Open(item.name.clone()), "New window"));
+    }
+    // Windows refuses to run apps from the Store as administrator, and keeps their folder shut.
+    // Explorer always runs as the user.
+    let program = item.key.exe().filter(|exe| {
+        !item.key.app_id().is_some_and(|id| id.contains('!'))
+            && !exe.contains(r"\windowsapps\")
+            && !exe.ends_with(r"\explorer.exe")
+    });
+    if let Some(program) = program {
+        rows.push(Row::new(
+            Command::OpenElevated(item.name.clone()),
+            "Run as administrator",
+        ));
+        rows.push(Row::new(
+            Command::Reveal(program.to_owned()),
+            "Show in folder",
+        ));
+    }
+    rows
+}
+
+/// Whose recent files the menu of an item shows.
+fn opened_by(item: &Item) -> Option<OpenedBy> {
+    let explorer = AppKey::new(Some("Microsoft.Windows.Explorer"), None);
+    let exe = item.key.exe();
+    if item.key.same_app(&explorer) || exe.is_some_and(|exe| exe.ends_with(r"\explorer.exe")) {
+        return Some(OpenedBy::Explorer);
+    }
+    Some(match drops::opener(item)? {
+        Opener::Program(exe) => OpenedBy::Program(exe),
+        Opener::StoreApp(id) => OpenedBy::App(id),
     })
 }
 
@@ -1593,12 +1808,12 @@ fn tilings<'a>(
         .collect()
 }
 
-/// The monitor the dock goes on and how it looks there.
-fn place(settings: &Settings) -> platform::Result<(Monitor, store::Look)> {
-    let monitors = Monitor::all()?;
-    let monitor = choose(monitors, settings.monitor.as_deref());
-    let look = settings.look(&monitor.id);
-    Ok((monitor, look))
+/// Where the launchpad opens, and since when it is wanted.
+pub(crate) struct Spot {
+    monitor: Monitor,
+    /// What the dock there takes of its bottom edge, in pixels.
+    bottom: i32,
+    clicked: Instant,
 }
 
 /// The ids of the connected monitors for the log, so a user can find the one to name in

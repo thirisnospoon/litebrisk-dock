@@ -94,7 +94,8 @@ impl Dock {
         self.changeover = Changeover::Yielded;
         self.notifications.host = None;
         self.notifications.stop_watching_keys();
-        self.switch_keys = None;
+        self.taken_keys = None;
+        self.drops = None;
         self.watch = None;
         self.windows = None;
         window.set_timer(LEAVE_TIMER, LEAVE_LIMIT);

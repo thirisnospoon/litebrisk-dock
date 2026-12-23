@@ -3,6 +3,7 @@
 //! keeps a copy of the icons.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -34,8 +35,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
+use crate::apps::WindowId;
 use crate::error::Context;
 use crate::shell::Pixels;
+use crate::taskband::{self, Marks, Taskband};
 use crate::window::Waker;
 use crate::{Error, PointPx, RectPx, Result, taskbar};
 
@@ -73,7 +76,7 @@ const WM_FULL_SCREEN_BLOCK: u32 = WM_USER + 0xEE;
 const SIGNATURE: u32 = 0x3475_3423;
 /// How long a message may wait for Explorer before it is dropped, as `Shell_NotifyIcon`
 /// itself would after its own timeout.
-const FORWARD_TIMEOUT: Duration = Duration::from_secs(4);
+pub(crate) const FORWARD_TIMEOUT: Duration = Duration::from_secs(4);
 /// Far past any real notification area; a program adding more is ignored.
 const MAX_ICONS: usize = 256;
 /// The largest message accepted. The real one is under 1 KB.
@@ -213,7 +216,7 @@ unsafe impl Sync for IconImage {}
 
 impl IconImage {
     /// Copies the icon a program sent, as a 32-bit handle value. `None` when it is gone.
-    fn copy(handle: u32) -> Option<Self> {
+    pub(crate) fn copy(handle: u32) -> Option<Self> {
         if handle == 0 {
             return None;
         }
@@ -586,6 +589,7 @@ fn place_of(places: &mut Vec<IconKey>, icons: &[TrayIcon], key: IconKey) -> usiz
 struct Shared {
     icons: Mutex<Vec<TrayIcon>>,
     changed: AtomicBool,
+    marks: Arc<taskband::Shared>,
 }
 
 /// The notification area. Dropping it closes the window; programs' messages then reach
@@ -681,6 +685,27 @@ impl TrayHost {
         )
     }
 
+    /// What programs put on their taskbar buttons, by window. `None` when nothing changed since
+    /// the last call.
+    pub fn take_marks(&self) -> Option<HashMap<WindowId, Marks>> {
+        self.shared.marks.take()
+    }
+
+    /// Has the programs of `windows` put their badges and progress on again, for those put on
+    /// before this host was there. It is what Explorer tells a window when it has made its
+    /// button.
+    pub fn announce_buttons(&self, windows: &[WindowId]) {
+        // SAFETY: the name is a valid constant string.
+        let message = unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) };
+        if message == 0 {
+            return;
+        }
+        for window in windows {
+            // SAFETY: does not wait for the window's thread; a window that is gone fails.
+            let _ = unsafe { SendNotifyMessageW(window.hwnd(), message, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
     /// Marks the icons as changed, so the next `take_icons` lists them again; for when a
     /// program may have closed without removing its icon.
     pub fn recheck(&self) {
@@ -737,11 +762,13 @@ fn run(shared: Arc<Shared>, waker: Waker, ready: &mpsc::SyncSender<Result<isize>
         places: RefCell::new(Vec::new()),
     });
     let created = create_window(&state);
-    let failed = created.is_err();
+    let window = created.as_ref().map(|&hwnd| hwnd).map_err(|_| ());
     let _ = ready.send(created.map(|hwnd| hwnd.0 as isize));
-    if failed {
+    let Ok(window) = window else {
         return;
-    }
+    };
+    // Without it the dock shows no badges, and programs reach Explorer as before.
+    let _taskband = Taskband::new(window, Arc::clone(&state.shared.marks), state.waker.clone());
     let mut message = MSG::default();
     // SAFETY: a standard message loop on the thread that owns the window; `state` outlives it
     // because the loop ends only after WM_DESTROY.
@@ -1090,7 +1117,7 @@ fn free_block(lparam: LPARAM) -> bool {
 
 /// Whether `lparam` can be a block from another process. Those are named by a global atom;
 /// anything else would be taken for a pointer or a handle of this process.
-fn is_shared_block(lparam: LPARAM) -> bool {
+pub(crate) fn is_shared_block(lparam: LPARAM) -> bool {
     (0xC000..=0xFFFF).contains(&lparam.0)
 }
 

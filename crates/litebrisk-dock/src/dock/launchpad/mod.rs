@@ -12,8 +12,10 @@ mod library;
 mod loader;
 mod look;
 mod menu;
+mod pages;
 mod parts;
 pub(super) mod picture;
+mod power;
 mod view;
 mod wheel;
 mod worker;
@@ -25,6 +27,7 @@ use std::time::Instant;
 use domain::launchpad::Order;
 use platform::apps::WindowId;
 use platform::monitor::Monitor;
+use platform::session::End;
 use platform::window::{Options, Window, WindowRef};
 use store::Log;
 use store::cache::Cache;
@@ -54,6 +57,9 @@ pub(super) struct Opening {
 pub(super) enum Request {
     /// Opens the program with this shell name.
     Launch(String),
+    /// Shows a file in its folder.
+    Reveal(String),
+    End(End),
     Save(Order),
     SaveCache(Cache),
 }

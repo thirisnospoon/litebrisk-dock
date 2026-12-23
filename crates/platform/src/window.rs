@@ -61,6 +61,7 @@ pub(crate) const WM_TASKBAR_SHOWN: u32 = WM_APP + 2;
 pub(crate) const WM_RECYCLE_BIN: u32 = WM_APP + 3;
 /// Sent by [`ask`]. Versions of a program ask each other, so the number stays.
 const WM_ASKED: u32 = WM_APP + 4;
+pub(crate) const WM_DRAGGED: u32 = WM_APP + 5;
 
 /// How long [`ask`] waits for an answer.
 const ASK_TIMEOUT: Duration = Duration::from_secs(2);
@@ -141,6 +142,9 @@ pub enum Event {
     /// A process asked for something with [`ask`]: what, in the program's own numbers. Any
     /// program can send it.
     Asked(usize),
+    /// Another program drags files over the window, while a
+    /// [`drop_files::FileDrops`](crate::drop_files::FileDrops) is alive, which knows more.
+    FilesDragged,
     /// The window lost the mouse capture it took with [`WindowRef::capture`], to another
     /// window or by [`WindowRef::release_capture`].
     CaptureLost,
@@ -627,6 +631,7 @@ unsafe extern "system" fn window_proc<H: Handler>(
         WM_TASKBAR_SHOWN => Some(Event::TaskbarShown),
         WM_RECYCLE_BIN => Some(Event::RecycleBinChanged),
         WM_WAKE => Some(Event::Wake),
+        WM_DRAGGED => Some(Event::FilesDragged),
         WM_ASKED => {
             deliver(state, window, Event::Asked(wparam.0));
             return LRESULT(1);

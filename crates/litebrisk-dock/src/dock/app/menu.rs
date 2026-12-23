@@ -1,10 +1,13 @@
 //! The right-click menus, drawn in the dock's own window. While one is open it takes every
 //! pointer and key event, and the row under it stays as it was when it opened.
 
+use std::path::PathBuf;
+
 use domain::spring::Spring;
 use platform::PointPx;
 use platform::apps::{self, WindowId};
 use platform::compose::RectF;
+use platform::recent_files::OpenedBy;
 use platform::text::Text;
 use platform::window::{Button, Event, WindowRef};
 
@@ -13,6 +16,7 @@ use crate::dock::menu::{self, Channel, Command, Level, Row};
 use crate::dock::scene::{Area, MenuLook};
 use crate::dock::status;
 use crate::dock::style;
+use crate::dock::worker::Job;
 
 const VK_RETURN: u16 = 0x0D;
 const VK_ESCAPE: u16 = 0x1B;
@@ -26,6 +30,8 @@ const LEVEL_STEP: u8 = 2;
 /// The menu shown last; it keeps its rows while it fades out.
 pub(super) struct Menu {
     rows: Vec<Row>,
+    /// The item whose recent files are on their way.
+    item: Option<String>,
     open: bool,
     pub(super) opening: Spring,
     /// The size, in DIPs.
@@ -50,6 +56,7 @@ impl Default for Menu {
     fn default() -> Self {
         Self {
             rows: Vec::new(),
+            item: None,
             open: false,
             opening: Spring::new(0.0, style::OVERFLOW_SETTLE),
             size: (0.0, 0.0),
@@ -70,11 +77,7 @@ impl Dock {
     /// pixels.
     pub(super) fn open_menu(&mut self, window: WindowRef, rows: Vec<Row>, center: f32, top: f32) {
         let scale = self.geometry.scale;
-        let Some(label) = rows
-            .iter()
-            .map(|row| Some(self.notifications.text(&row.label, scale)?.width / scale))
-            .try_fold(0.0, |widest: f32, width| Some(widest.max(width?)))
-        else {
+        let Some(label) = self.widest_label(&rows) else {
             self.log
                 .warn(format_args!("the menu's text could not be laid out"));
             return;
@@ -103,6 +106,68 @@ impl Dock {
         // The window may have to grow for it.
         self.relayout(window);
         self.draw_menu();
+    }
+
+    /// Asks for what the item of the open menu opened last.
+    pub(super) fn ask_recent(&mut self, name: String, by: OpenedBy) {
+        if self.menu.open {
+            self.menu.item = Some(name.clone());
+            self.submit(Job::Recent { name, by });
+        }
+    }
+
+    /// Adds the recent files above the rows of the menu they were asked for, which stay where
+    /// they are.
+    pub(super) fn recent_answered(
+        &mut self,
+        window: WindowRef,
+        name: &str,
+        result: platform::Result<Vec<PathBuf>>,
+    ) {
+        let files = match result {
+            Ok(files) => files,
+            Err(error) => return self.log.warn(format_args!("{error}")),
+        };
+        if !self.menu.open || self.menu.item.as_deref() != Some(name) {
+            return;
+        }
+        let mut rows = menu::recent_rows(&files);
+        let added = rows.len();
+        if added == 0 {
+            return;
+        }
+        self.menu.item = None;
+        if let Some(first) = self.menu.rows.first_mut() {
+            first.separated = true;
+        }
+        rows.append(&mut self.menu.rows);
+        let Some(label) = self.widest_label(&rows) else {
+            return;
+        };
+        self.menu.size = menu::size(&rows, label);
+        self.menu.rows = rows;
+        let moved = |row: Option<usize>| row.map(|row| row + added);
+        self.menu.selected = moved(self.menu.selected);
+        self.menu.pressed = moved(self.menu.pressed);
+        self.relayout(window);
+        self.draw_menu();
+    }
+
+    /// The width of the widest label, in DIPs.
+    fn widest_label(&self, rows: &[Row]) -> Option<f32> {
+        let scale = self.geometry.scale;
+        rows.iter()
+            .map(|row| Some(self.notifications.text(&row.label, scale)?.width / scale))
+            .try_fold(0.0, |widest: f32, width| Some(widest.max(width?)))
+    }
+
+    /// The menu just opened, if one did, was opened with the keys: they start on its first row,
+    /// and `previous` had the focus before them.
+    pub(super) fn menu_from_keys(&mut self, previous: Option<WindowId>) {
+        if self.menu.open {
+            self.menu.previous = previous;
+            self.select(menu::step(&self.menu.rows, None, true), false);
+        }
     }
 
     /// Closes the menu. `refocus` gives the focus back to the window that had it; not when
@@ -470,7 +535,14 @@ impl Dock {
         // a question of Windows.
         self.close_menu(
             window,
-            !matches!(command, Command::Show(_) | Command::EmptyBin),
+            !matches!(
+                command,
+                Command::Show(_)
+                    | Command::EmptyBin
+                    | Command::Open(_)
+                    | Command::OpenElevated(_)
+                    | Command::Reveal(_)
+            ),
         );
         match command {
             Command::Exit => self.exit(),
@@ -485,11 +557,19 @@ impl Dock {
                 }
             }
             Command::Open(name) => self.launch(name),
+            Command::OpenElevated(name) => {
+                self.submit(Job::Launch {
+                    name,
+                    elevated: true,
+                });
+            }
+            Command::Reveal(path) => self.submit(Job::Reveal { path }),
             Command::EmptyBin => self.empty_bin(),
             Command::Show(target) => apps::activate(target),
             Command::Close(windows) => self.close_windows(&windows),
             Command::Layout(layout) => self.switch_language(window, target, layout),
             Command::PowerMode(mode) => self.set_power_mode(mode),
+            Command::KeepAwake(on) => self.keep_awake(on),
             Command::Mute(_) => {}
             Command::Settings(page) => self.open_settings_page(page),
             Command::Update(step) => self.step_update(window, step),

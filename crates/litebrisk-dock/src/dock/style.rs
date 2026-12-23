@@ -135,6 +135,16 @@ pub(crate) const UPDATE_GLYPH: &str = "\u{E896}";
 pub(crate) const DAY_COLOR: Color = Color::rgba(255, 255, 255, 0.6);
 pub(crate) const HOVER_FILL: Color = Color::rgba(255, 255, 255, 0.10);
 pub(crate) const PRESSED_FILL: Color = Color::rgba(255, 255, 255, 0.18);
+/// Marks on an icon, as parts of its edge: the badge, and the bar that shows progress.
+pub(crate) const APP_BADGE: f32 = 0.42;
+pub(crate) const PROGRESS_WIDTH: f32 = 0.8;
+pub(crate) const PROGRESS_HEIGHT: f32 = 0.1;
+/// Where the bar ends, from the icon's top.
+pub(crate) const PROGRESS_BOTTOM: f32 = 0.96;
+pub(crate) const PROGRESS_TRACK: Color = Color::rgba(0, 0, 0, 0.6);
+pub(crate) const PROGRESS_COLOR: Color = Color::rgba(96, 205, 255, 1.0);
+pub(crate) const PROGRESS_BUSY_COLOR: Color = Color::rgba(96, 205, 255, 0.5);
+pub(crate) const PROGRESS_FAILED_COLOR: Color = Color::rgba(255, 99, 97, 1.0);
 /// How high an icon hops when its app wants attention, in icon sizes, and the bar that takes
 /// the place of its dot, in dots wide.
 pub(crate) const HOP: f32 = 0.35;

@@ -6,16 +6,17 @@ raising it.
 
 | Measure | Limit | Measured |
 |---|---|---|
-| `litebrisk-dock.exe` size | 3 MB | 1.0 MB |
-| Dock process created to its window visible, median of 3 | 150 ms | 59 ms |
-| Dock process idle, private working set | 25 MB | 16.4 MB |
-| Supervisor process, private working set | 3 MB | 1.2 MB |
+| `litebrisk-dock.exe` size | 3 MB | 1.6 MB |
+| Dock process created to its window visible, median of 3 | 150 ms | 118 ms |
+| Dock process idle, private working set | 25 MB | 15.2 MB |
+| Supervisor process, private working set | 3 MB | 1.3 MB |
 | Cycles on the dock's own threads over 10 s, nothing changing | 0 | 0 |
 | Cycles in the supervisor over 10 s | 0 | 0 |
 
-Size, start and memory measured 2026-12-23, idle cycles 2026-12-21, on the reference PC
+Measured 2026-12-23 on the reference PC
 (Ryzen 7 7735HS, Radeon 680M, Windows 11), five pinned items, five open windows and twelve
-tray icons, 1920×1080 at 100%. On a nearly empty battery with other work running, medians of
+tray icons, 1920×1080 at 100%. The start was 59 ms
+for version 0.1.0; other programs were at work during the later measurement. On a nearly empty battery with other work running, medians of
 three launches went from 103 to 184 ms.
 
 ## Wakeups

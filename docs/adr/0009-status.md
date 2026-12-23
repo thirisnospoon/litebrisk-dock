@@ -34,6 +34,14 @@ power settings.
 - Only a click changes the mode. This is the user's setting, not something the dock does to
   Windows while it runs, so Exit does not put it back.
 
+The menu has two rows more:
+
+- **Brightness**, a slider for the PC's own screen, through the documented controls of its device
+  (`\\.\LCD`). It is left out on a PC without such a screen. Screens on a cable are not reached.
+- **Keep awake** holds off sleep and the screen turning off (`SetThreadExecutionState`), for as
+  long as it is checked. It is not stored: it ends with the dock, also when the dock restarts
+  after an update. The battery's label says "kept awake" meanwhile.
+
 ### Sound and network
 
 Each has a button of its own, and a third one opens quick settings. All signs have places of

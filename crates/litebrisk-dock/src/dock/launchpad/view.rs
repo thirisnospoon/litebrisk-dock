@@ -5,32 +5,38 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
+use domain::calc;
 use domain::clock::FrameClock;
+use domain::launchpad::rank;
 use domain::spring::Spring;
 use platform::PointPx;
 use platform::apps::{self, WindowId};
+use platform::clipboard;
 use platform::compose::{Compositor, Layer, RectF, Transform};
 use platform::monitor::Monitor;
 use platform::shell::{self, Pixels};
 use platform::window::{Button, Event, Handler, WindowRef};
 use store::Log;
 
-use super::board::{Board, CellId, Kit};
+use super::board::{Board, Cell, CellId, Kit};
 use super::drag::Drag;
 use super::folder::Open;
 use super::grid::{Grid, page_after_drag};
-use super::icons::Key;
+use super::icons::{Key, file_id};
 use super::library::{IconSizes, Known, Library};
 use super::look;
 use super::menu::Menu;
+use super::pages;
 use super::parts::{Dots, Field, FieldLook, Line, message};
+use super::power::PowerButton;
 use super::wheel::Wheel;
-use super::worker::{Done, Job, Worker};
+use super::worker::{Done, FoundFile, Job, Worker};
 use super::{Opening, Request};
 use crate::dock::draw::rounded;
 use crate::dock::style;
 
 const VK_BACK: u16 = 0x08;
+const VK_TAB: u16 = 0x09;
 pub(super) const VK_RETURN: u16 = 0x0D;
 pub(super) const VK_ESCAPE: u16 = 0x1B;
 const VK_PRIOR: u16 = 0x21;
@@ -58,6 +64,11 @@ const FIRST_WORK: Duration = Duration::from_millis(200);
 /// A step longer than this is a missed refresh even at 60 Hz.
 const LATE: Duration = Duration::from_millis(25);
 
+/// A shorter query would find a file for nearly every letter.
+const SHORTEST_FOR_FILES: usize = 2;
+/// Names are any length; longer ones do not fit a tile anyway.
+const MOST_LABEL: usize = 128;
+
 /// What is under a point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum On {
@@ -66,6 +77,7 @@ enum On {
     Strip,
     Dot(usize),
     Search,
+    Power,
     FolderName,
     BesideFolder,
 }
@@ -112,6 +124,13 @@ pub(super) struct View {
     dots: Dots,
     search: Field,
     query: Line,
+    /// What the query comes to when it is a sum.
+    sum: Option<String>,
+    answer: Layer,
+    /// The files last found, and whether a search for them is under way.
+    files: Vec<FoundFile>,
+    seeking: bool,
+    pub(super) power: PowerButton,
     /// The page shown before a search.
     page_before: usize,
     pub(super) folder: Option<Open>,
@@ -182,7 +201,7 @@ impl View {
                 size: look::FIELD,
                 font: (look::FIELD_TEXT, 400),
                 search: true,
-                hint: "Search programs",
+                hint: "Search programs, files, settings",
             },
         )?;
         let layer = || kit.compositor.create_layer();
@@ -212,6 +231,11 @@ impl View {
             dots,
             search,
             query: Line::default(),
+            sum: None,
+            answer: layer()?,
+            files: Vec::new(),
+            seeking: false,
+            power: PowerButton::new(&kit, screen)?,
             page_before: 0,
             folder: None,
             opening: Spring::new(0.0, look::OPEN_SETTLE),
@@ -264,6 +288,8 @@ impl View {
             &self.dots.layer,
             &self.search.layer,
             &self.note,
+            &self.answer,
+            &self.power.layer,
         ] {
             self.behind.add(layer)?;
         }
@@ -588,6 +614,18 @@ impl View {
                     self.dirty = true;
                 }
                 Done::Backdrop(Err(error)) => self.warn(&error),
+                Done::Files { query, found } => {
+                    self.seeking = false;
+                    if query == self.wanted_files() {
+                        self.files = found;
+                        // Behind what is shown already, so the choice stays where it is.
+                        let chosen = self.main.selected();
+                        self.refresh(None);
+                        self.main.select(chosen.or(Some(0)));
+                    } else {
+                        self.seek_files();
+                    }
+                }
                 Done::Icon(key, pixels) => {
                     self.without_icon += u32::from(pixels.is_none());
                     if let Some(known) = self.library.icons.get_mut(&key)
@@ -695,12 +733,14 @@ impl View {
             self.library
                 .cells(sizes, self.main.grid.per_page(), dragging)
         } else {
-            (self.library.found(self.query.text(), sizes), Vec::new())
+            (self.found(sizes), Vec::new())
         };
-        let note = if !cells.is_empty() {
+        let note = if !cells.is_empty() || self.sum.is_some() {
             None
+        } else if self.seeking {
+            Some("Looking through your files")
         } else if self.library.is_ready() {
-            Some("No programs found")
+            Some("Nothing found")
         } else if self.failed {
             Some("The list of programs could not be read. Press Esc to close.")
         } else {
@@ -718,6 +758,71 @@ impl View {
             self.main.select(Some(0));
         }
         self.show_dots();
+    }
+
+    /// What the search finds: programs, then pages of Windows' settings, then files.
+    fn found(&self, sizes: IconSizes) -> Vec<Cell> {
+        let mut cells = self.library.found(self.query.text(), sizes);
+        cells.extend(pages::find(self.query.text()).into_iter().map(|page| Cell {
+            id: CellId::Page(page.address),
+            label: page.name.into(),
+            icons: vec![(pages::SETTINGS_APP.into(), sizes.full)],
+        }));
+        // Those of the query before stay while they still answer, until the new ones come.
+        let query = self.wanted_files();
+        cells.extend(
+            self.files
+                .iter()
+                .filter(|file| rank(&file.name.to_lowercase(), &query).is_some())
+                .map(|file| Cell {
+                    id: CellId::File(file.path.clone()),
+                    label: file.name.chars().take(MOST_LABEL).collect(),
+                    icons: vec![(file_id(&file.path), sizes.full)],
+                }),
+        );
+        cells
+    }
+
+    /// The query for files; empty when it is too short for them.
+    fn wanted_files(&self) -> String {
+        let query = self.query.text().trim().to_lowercase();
+        if query.chars().count() < SHORTEST_FOR_FILES {
+            String::new()
+        } else {
+            query
+        }
+    }
+
+    /// Looks for files, one search at a time: the next begins when the last has answered.
+    fn seek_files(&mut self) {
+        let query = self.wanted_files();
+        if query.is_empty() {
+            self.files.clear();
+        } else if !self.seeking
+            && let Some(worker) = &self.worker
+        {
+            worker.submit(Job::Files(query));
+            self.seeking = true;
+        }
+    }
+
+    fn show_answer(&self) -> platform::Result<()> {
+        let Some(sum) = &self.sum else {
+            return self.answer.set_image(None);
+        };
+        let image = message(&self.kit, &format!("= {sum}    Enter copies it"))?;
+        self.answer.set_transform(Transform::translate(
+            ((self.screen.right - image.width() as f32) / 2.0).round(),
+            self.kit.px(look::ANSWER_TOP),
+        ))?;
+        self.answer.set_image(Some(&image))
+    }
+
+    fn copy_sum(&mut self, window: WindowRef, sum: &str) {
+        match clipboard::set_text(window, sum) {
+            Ok(()) => self.close(window, true),
+            Err(error) => self.warn(&error),
+        }
     }
 
     /// The tile of the entry at `place` in the order.
@@ -809,6 +914,8 @@ impl View {
         }
         if holds(self.field_rect(), x, y) {
             On::Search
+        } else if holds(self.power.rect, x, y) {
+            On::Power
         } else if let Some(dot) = self.dots.at(&self.kit, x, y) {
             On::Dot(dot)
         } else {
@@ -827,7 +934,11 @@ impl View {
         }
         let threshold = style::DRAG_THRESHOLD * self.kit.scale;
         let Some(press) = &mut self.press else {
-            let over = match self.target(point) {
+            let on = self.target(point);
+            let shown = self.power.show(on == On::Power);
+            self.check(shown);
+            self.dirty = true;
+            let over = match on {
                 On::Tile(index) => Some(index),
                 _ => None,
             };
@@ -850,7 +961,7 @@ impl View {
                 self.move_drag(window, point);
             }
             On::Tile(_) | On::Strip => self.board().0.drag_strip(dx),
-            On::Dot(_) | On::Search | On::FolderName | On::BesideFolder => {}
+            On::Dot(_) | On::Search | On::Power | On::FolderName | On::BesideFolder => {}
         }
     }
 
@@ -879,21 +990,26 @@ impl View {
             On::BesideFolder => self.close_folder(),
             On::Strip if self.open_folder().is_some() => self.keep_name(),
             On::Strip => self.close(window, true),
+            On::Power => self.open_power_menu(false),
             On::Search => {}
         }
     }
 
-    /// Opens a program or a folder.
+    /// Closes with something for the dock to do that brings up a window or ends this one.
+    pub(super) fn leave(&mut self, window: WindowRef, request: Request) {
+        self.requests.push(request);
+        self.close(window, false);
+    }
+
+    /// Opens a program, a file, a page or a folder.
     fn open_tile(&mut self, window: WindowRef, index: usize) {
         let Some(id) = self.board().0.cell(index).map(|cell| cell.id.clone()) else {
             return;
         };
         match id {
-            CellId::App(id) => {
-                self.requests
-                    .push(Request::Launch(shell::program_item(&id)));
-                self.close(window, false);
-            }
+            CellId::App(id) => self.leave(window, Request::Launch(shell::program_item(&id))),
+            CellId::File(path) => self.leave(window, Request::Launch(path)),
+            CellId::Page(address) => self.leave(window, Request::Launch(address.into())),
             CellId::Folder(_) => self.show_folder(index),
             CellId::Blank(_) => {}
         }
@@ -1027,6 +1143,10 @@ impl View {
     }
 
     fn search_changed(&mut self) {
+        self.sum = calc::answer(self.query.text());
+        let shown = self.show_answer();
+        self.check(shown);
+        self.seek_files();
         self.draw_search();
         self.refresh(None);
         if self.query.is_empty() {
@@ -1056,8 +1176,11 @@ impl View {
             VK_BACK => self.erased(),
             VK_RETURN if editing => self.keep_name(),
             _ if editing => {}
+            VK_TAB if self.open_folder().is_none() => self.open_power_menu(true),
             VK_RETURN => {
-                if let Some(index) = self.board().0.selected() {
+                if let Some(sum) = self.sum.clone() {
+                    self.copy_sum(window, &sum);
+                } else if let Some(index) = self.board().0.selected() {
                     self.open_tile(window, index);
                 }
             }
@@ -1100,7 +1223,7 @@ impl View {
 
 impl Handler for View {
     fn event(&mut self, window: WindowRef, event: Event) {
-        if self.closing || self.menu_event(&event) {
+        if self.closing || self.menu_event(window, &event) {
             return;
         }
         match event {

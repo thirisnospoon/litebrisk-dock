@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 pub use journal::{Journal, TaskbarState};
 pub use log::{Level, Log};
-pub use settings::{Look, MonitorSettings, Pin, Settings};
+pub use settings::{Look, MonitorSettings, Pin, Place, Settings};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

@@ -9,7 +9,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use windows::Win32::Foundation::SIZE;
+use windows::Win32::Foundation::{ERROR_CANCELLED, SIZE};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
     GetObjectW, HBITMAP, HGDIOBJ, ReleaseDC,
@@ -23,16 +23,16 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, DesktopWallpaper, FOLDERID_CommonPrograms, FOLDERID_Programs,
-    FOLDERID_RoamingAppData, FOLDERID_Windows, IDesktopWallpaper, IEnumShellItems, IShellItem,
-    IShellItem2, IShellItemImageFactory, KF_FLAG_DEFAULT, SEE_MASK_NOASYNC,
+    FOLDERID_RoamingAppData, FOLDERID_Windows, IDesktopWallpaper, IEnumShellItems, IShellDispatch4,
+    IShellItem, IShellItem2, IShellItemImageFactory, KF_FLAG_DEFAULT, SEE_MASK_NOASYNC,
     SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHFILEINFOW, SHGFI_PIDL, SHGFI_SYSICONINDEX,
     SHGSI_SYSICONINDEX, SHGetFileInfoW, SHGetIDListFromObject, SHGetKnownFolderPath,
-    SHGetStockIconInfo, SHSTOCKICONINFO, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
-    SIID_DOCNOASSOC, SIIGBF, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
-    ShellExecuteExW,
+    SHGetStockIconInfo, SHOpenFolderAndSelectItems, SHSTOCKICONINFO, SIGDN, SIGDN_NORMALDISPLAY,
+    SIGDN_PARENTRELATIVEPARSING, SIID_DOCNOASSOC, SIIGBF, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
+    SIIGBF_THUMBNAILONLY, Shell, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR, PWSTR};
+use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use crate::error::Context;
 use crate::{Error, Result};
@@ -628,18 +628,56 @@ pub fn title(name: &str) -> Result<String> {
 
 /// Opens the shell item `name` as a double click in Explorer would.
 pub fn launch(name: &str) -> Result<()> {
+    execute(name, PCWSTR::null()).context("open the item")
+}
+
+/// Opens it as administrator. Windows asks the user, whose refusal is not an error.
+pub fn launch_elevated(name: &str) -> Result<()> {
+    match execute(name, w!("runas")) {
+        Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => Ok(()),
+        result => result.context("open the item as administrator"),
+    }
+}
+
+/// Opens the folder a file is in, with the file selected.
+pub fn reveal(path: &str) -> Result<()> {
+    const SHOW: &str = "show the file in its folder";
+    // SAFETY: the name outlives the call.
+    let item: IShellItem2 =
+        unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) }.context(SHOW)?;
+    // SAFETY: a live item; the list is freed below.
+    let list = unsafe { SHGetIDListFromObject(&item) }.context(SHOW)?;
+    // SAFETY: `list` is a full id list; without children it names the item to select.
+    let shown = unsafe { SHOpenFolderAndSelectItems(list, None, 0) };
+    // SAFETY: the list was allocated for this caller and is freed once.
+    unsafe { CoTaskMemFree(Some(list.cast())) };
+    shown.context(SHOW)
+}
+
+/// Shows the desktop, or brings the windows back, as the end of the taskbar does.
+pub fn toggle_desktop() -> Result<()> {
+    const ACTION: &str = "show the desktop";
+    // SAFETY: a registered class of this thread's apartment.
+    let shell: IShellDispatch4 =
+        unsafe { CoCreateInstance(&Shell, None, CLSCTX_ALL) }.context(ACTION)?;
+    // SAFETY: a live interface.
+    unsafe { shell.ToggleDesktop() }.context(ACTION)
+}
+
+fn execute(name: &str, verb: PCWSTR) -> windows::core::Result<()> {
     let file = HSTRING::from(name);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         // The worker thread may go on to other work right away; NOASYNC finishes the launch
         // inside the call.
         fMask: SEE_MASK_NOASYNC,
+        lpVerb: verb,
         lpFile: PCWSTR(file.as_ptr()),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    // SAFETY: `info` is initialized and `file` outlives the call.
-    unsafe { ShellExecuteExW(&mut info) }.context("open the item")
+    // SAFETY: `info` is initialized, and `file` and the verb outlive the call.
+    unsafe { ShellExecuteExW(&mut info) }
 }
 
 /// The shortcuts pinned to the Windows taskbar, sorted by name. Empty if there are none.
@@ -687,7 +725,10 @@ pub fn identity(name: &str) -> Result<AppIdentity> {
             .filter(|text| !text.is_empty())
     };
     let app_id = read(&PKEY_AppUserModel_ID);
-    let exe = read(&PKEY_Link_TargetParsingPath).or_else(|| {
+    // File Explorer's own shortcut leads to a part of Windows and gives its name, not a path.
+    let target =
+        read(&PKEY_Link_TargetParsingPath).filter(|target| Path::new(target).is_absolute());
+    let exe = target.or_else(|| {
         name.to_ascii_lowercase()
             .ends_with(".exe")
             .then(|| name.to_owned())
@@ -718,7 +759,7 @@ pub(crate) fn take_co_string(text: PWSTR) -> String {
     copy
 }
 
-fn known_folder(id: &GUID) -> Result<PathBuf> {
+pub(crate) fn known_folder(id: &GUID) -> Result<PathBuf> {
     // SAFETY: the folder id is a valid value; the returned string is freed below.
     let raw = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }
         .context("find a folder of Windows")?;

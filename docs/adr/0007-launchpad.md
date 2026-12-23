@@ -84,6 +84,11 @@ no wakeups.
 - **Launching** goes through the same path as a pinned item (`ShellExecuteExW` on
   `shell:AppsFolder\<id>`).
 
+- **Power**: a button at the bottom right opens a menu with Lock, Sleep, Sign out, Restart and
+  Shut down. Programs with unsaved work can stop the last three, as from the Start menu.
+
+The search also finds files and settings and works out sums (ADR 0015).
+
 Esc, a click between icons, and turning to another window close it.
 
 ## Rejected

@@ -40,6 +40,11 @@ pub const MAX_MONITORS: usize = 32;
 /// Monitor ids are device paths of about a hundred characters; longer keys are not ids.
 const MAX_MONITOR_ID: usize = 512;
 
+/// The most apps whose places are kept, as many as pins.
+pub const MAX_PLACES: usize = 128;
+/// An AppUserModelID has 128 characters at most, and a path rarely more than a few hundred.
+const MAX_APP_NAME: usize = 1024;
+
 /// Longer than any version.
 const MAX_VERSION: usize = 64;
 
@@ -49,10 +54,25 @@ const MAX_VERSION: usize = 64;
 #[serde(transparent)]
 pub struct Pin(pub String);
 
+/// Where an app that is not pinned goes when it runs.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Place {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exe: Option<String>,
+    /// How many of the pins it is shown after.
+    pub after: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub pins: Vec<Pin>,
+    /// The apps that are not pinned, as the user last arranged them, in their order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<Place>,
     /// The edge of an icon at rest, in DIPs, within [`ICON_SIZES`]. The dock may shrink icons
     /// below it to fit a narrow screen.
     pub icon_size: u32,
@@ -62,6 +82,8 @@ pub struct Settings {
     pub magnified_size: u32,
     /// Space below the dock, in DIPs, within [`BOTTOM_MARGINS`].
     pub bottom_margin: u32,
+    /// Whether the other monitors have a dock too, of the same programs.
+    pub every_monitor: bool,
     /// Whether the recycle bin is at the end of the dock.
     pub recycle_bin: bool,
     /// Whether the charge is shown in percent next to the battery.
@@ -70,6 +92,8 @@ pub struct Settings {
     pub windows_key: bool,
     /// Whether the dock shows its own switcher for Alt+Tab instead of Windows'.
     pub alt_tab: bool,
+    /// Whether Win+1 to 9 and Win+T are for the dock instead of the hidden taskbar.
+    pub dock_keys: bool,
     /// Whether the dock looks for a newer version once a day.
     pub check_updates: bool,
     /// Whether it installs one by itself while nobody uses the PC.
@@ -114,14 +138,17 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             pins: Vec::new(),
+            places: Vec::new(),
             icon_size: DEFAULT_ICON_SIZE,
             magnification: true,
             magnified_size: DEFAULT_MAGNIFIED_SIZE,
             bottom_margin: DEFAULT_BOTTOM_MARGIN,
+            every_monitor: true,
             recycle_bin: true,
             battery_percent: true,
             windows_key: true,
             alt_tab: false,
+            dock_keys: false,
             check_updates: false,
             idle_updates: false,
             skip_update: None,
@@ -217,6 +244,14 @@ impl Settings {
         self.pins
             .retain(|pin| !pin.0.trim().is_empty() && seen.insert(pin.0.to_lowercase()));
         self.pins.truncate(MAX_PINS);
+        self.places.retain(|place| {
+            let names = [&place.app_id, &place.exe];
+            names.iter().any(|name| name.is_some())
+                && names
+                    .iter()
+                    .all(|name| name.as_ref().is_none_or(|name| name.len() <= MAX_APP_NAME))
+        });
+        self.places.truncate(MAX_PLACES);
         self.icon_size = clamp_icon_size(self.icon_size);
         self.magnified_size = clamp(self.magnified_size, &MAGNIFIED_SIZES);
         self.bottom_margin = clamp(self.bottom_margin, &BOTTOM_MARGINS);
@@ -290,14 +325,21 @@ mod tests {
                 Pin(r"C:\a.lnk".into()),
                 Pin(r"shell:AppsFolder\X!App".into()),
             ],
+            places: vec![Place {
+                app_id: Some("chrome".into()),
+                exe: None,
+                after: 1,
+            }],
             icon_size: 64,
             magnification: false,
             magnified_size: 200,
             bottom_margin: 0,
+            every_monitor: false,
             recycle_bin: false,
             battery_percent: false,
             windows_key: false,
             alt_tab: true,
+            dock_keys: true,
             check_updates: true,
             idle_updates: true,
             skip_update: Some("0.2.0".into()),
@@ -324,6 +366,24 @@ mod tests {
             Settings::load(&path).unwrap(),
             Loaded::Present(Settings::default())
         );
+    }
+
+    #[test]
+    fn places_are_bounded_and_name_an_app() {
+        let dir = TempDir::new();
+        let path = dir.0.join(FILE);
+        let mut places = vec![
+            serde_json::json!({ "after": 3 }),
+            serde_json::json!({ "exe": "x".repeat(MAX_APP_NAME + 1) }),
+        ];
+        places.extend((0..MAX_PLACES + 5).map(|i| serde_json::json!({ "app_id": i.to_string() })));
+        let text = serde_json::json!({ "places": places }).to_string();
+        std::fs::write(&path, text).unwrap();
+        let Loaded::Present(settings) = Settings::load(&path).unwrap() else {
+            panic!("settings did not load");
+        };
+        assert_eq!(settings.places.len(), MAX_PLACES);
+        assert_eq!(settings.places[0].app_id.as_deref(), Some("0"));
     }
 
     #[test]
@@ -479,7 +539,7 @@ mod tests {
         let path = dir.0.join(FILE);
         Settings::default().save(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("monitor"), "{text}");
+        assert!(!text.contains("\"monitor"), "{text}");
     }
 
     #[test]

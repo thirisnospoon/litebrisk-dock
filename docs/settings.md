@@ -10,6 +10,12 @@ Alt+Tab with live pictures is off by default. On, the dock shows its own switche
 Windows'. It listens to the keyboard for that, and does not while a full-screen program is in
 front; `docs/adr/0013-alt-tab.md` says what it reads.
 
+Win+1 to 9 open dock apps is off by default too, and listens in the same way
+(`docs/adr/0016-dock-keys.md`).
+
+Dock on every monitor is on by default. The icon size and the magnification set in the dock are
+for the monitor of the main dock when it has values of its own, else for all.
+
 Start at sign-in is there too, off by default. It adds a task for your user to Task
 Scheduler, which starts the dock sooner than Windows' startup apps. The task names the
 executable where it is now: after moving the executable, turn the switch on again.
@@ -24,10 +30,12 @@ dock closed:
   "magnification": true,
   "magnified_size": 170,
   "bottom_margin": 6,
+  "every_monitor": true,
   "recycle_bin": true,
   "battery_percent": true,
   "windows_key": true,
   "alt_tab": false,
+  "dock_keys": false,
   "check_updates": false,
   "idle_updates": false,
   "monitor": "\\\\?\\DISPLAY#DEL4321#5&1a2b3c4d&0&UID256#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}",
@@ -47,14 +55,17 @@ dock closed:
 | `magnification` | Whether icons grow under the pointer | `true` |
 | `magnified_size` | How large the icon under the pointer grows, 120 to 250, in percent | 170 |
 | `bottom_margin` | Space between the dock and the bottom of the screen, 0 to 24, in pixels at 100% scale | 6 |
+| `every_monitor` | Whether the other monitors have a dock too | `true` |
 | `recycle_bin` | Whether the recycle bin is at the end of the dock | `true` |
 | `battery_percent` | Whether the charge is shown in percent next to the battery | `true` |
 | `windows_key` | Whether the Windows key pressed alone opens the launchpad | `true` |
 | `alt_tab` | Whether the dock shows its own switcher for Alt+Tab | `false` |
+| `dock_keys` | Whether Win+1 to 9 and Win+T are for the dock | `false` |
 | `check_updates` | Whether the dock asks GitHub once a day for a newer version | `false` |
 | `idle_updates` | Whether a newer version is installed by itself after five minutes without input; needs `check_updates` | `false` |
 | `skip_update` | The version that is not offered: skipped in the menu, or one that did not start | absent |
-| `monitor` | The monitor the dock is on, by id; the primary one when absent or not connected | absent |
+| `places` | Where apps that are not pinned go when they open; set by dragging them | none |
+| `monitor` | The monitor of the main dock, by id; the primary one when absent or not connected | absent |
 | `monitors` | `icon_size` and `magnification` for one monitor, by id, over the values above; Dock settings changes the monitor's own value when it has one | none |
 | `tray_shown` | Tray icons kept next to the clock, in order; set by dragging them | none |
 

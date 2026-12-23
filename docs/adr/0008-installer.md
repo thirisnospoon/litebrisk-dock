@@ -79,5 +79,16 @@ setup knows are written, so a damaged file cannot write outside the install fold
 is not signed on its own: whoever can change the file can change the program in front of it.
 `SHA256SUMS` and, once there is a certificate, the code signature cover both.
 
+## The code signature
+
+Not there yet. SignPath Foundation signs open-source projects for free: it holds the key and the
+certificate is in its name. It signs what a build service made from the public repository, so the
+release has to be built in CI, and the project has to be accepted first. A certificate of our own
+costs from about 70 euros a year, and since March 2026 none is valid for longer than 458 days.
+Microsoft's signing service takes individuals from the USA and Canada only.
+
+The order at a release: the programs inside, then the setup, then the `.sig` of ADR 0014, which
+is made from the signed setup.
+
 Until then SmartScreen warns about an unknown publisher; the release notes say so and how to
 check the sum.

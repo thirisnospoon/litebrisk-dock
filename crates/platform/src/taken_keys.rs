@@ -1,5 +1,5 @@
-//! Hears Alt+Tab before Windows does (ADR 0013). The one place that is called for every key;
-//! nothing about a key leaves it but the commands of [`domain::switching`].
+//! Hears Alt+Tab (ADR 0013), Win+1 to 9 and Win+T (ADR 0016) before Windows does. The one place
+//! that is called for every key; nothing about a key leaves it but [`Taken`].
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -8,7 +8,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use domain::switching::{Answer, Command, Key, Stroke, Switching};
+use domain::shortcuts::{self, Shortcut, Shortcuts};
+use domain::switching::{Command, Key, Stroke, Switching};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
@@ -16,8 +17,9 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LMENU, VK_LWIN,
-    VK_MENU, VK_Q, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
+    GetAsyncKeyState, VIRTUAL_KEY, VK_0, VK_1, VK_9, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT,
+    VK_LMENU, VK_LWIN, VK_MENU, VK_Q, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RWIN, VK_SHIFT, VK_T,
+    VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_UP, MSG,
@@ -33,10 +35,27 @@ use crate::{Error, Result, input};
 /// How long the commands may wait for the window's thread before new switches go to Windows.
 const PATIENCE: Duration = Duration::from_millis(500);
 
-/// Takes Alt+Tab and wakes a window with what was pressed. Stops when dropped.
+/// Which keys are taken.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Wanted {
+    /// Alt+Tab, and what is pressed until Alt is let go.
+    pub switching: bool,
+    /// Win+1 to 9 and Win+T.
+    pub shortcuts: bool,
+}
+
+/// What was pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Taken {
+    Switch(Command),
+    Shortcut(Shortcut),
+}
+
+/// Takes keys and wakes a window with what was pressed. Stops when dropped.
 #[derive(Debug)]
-pub struct SwitchKeys {
-    commands: Receiver<Command>,
+pub struct TakenKeys {
+    wanted: Wanted,
+    taken: Receiver<Taken>,
     shared: Arc<Shared>,
     thread: u32,
     running: Option<JoinHandle<()>>,
@@ -46,41 +65,48 @@ pub struct SwitchKeys {
 struct Shared {
     /// The switch ended other than by a key.
     ended: AtomicBool,
-    /// When the oldest command not taken yet was given, in ticks; 0 for none.
+    /// When the oldest one not read yet was given, in ticks; 0 for none.
     waiting: AtomicU64,
 }
 
-impl SwitchKeys {
-    pub fn new(window: WindowRef) -> Result<Self> {
-        let (sender, commands) = channel();
+impl TakenKeys {
+    pub fn new(window: WindowRef, wanted: Wanted) -> Result<Self> {
+        let (sender, taken) = channel();
         let shared = Arc::new(Shared::default());
         let listener = Listener {
-            keys: Switching::default(),
+            switching: wanted.switching.then(Switching::default),
+            shortcuts: wanted.shortcuts.then(Shortcuts::default),
             sender,
             waker: window.waker(),
             shared: Arc::clone(&shared),
         };
         let (started, start) = channel();
         let running = std::thread::Builder::new()
-            .name("switch keys".into())
+            .name("taken keys".into())
             .spawn(move || listen(listener, &started))
-            .map_err(|_| Error::last("start the thread for Alt+Tab"))?;
+            .map_err(|_| Error::last("start the thread for the keys"))?;
         let thread = start
             .recv()
-            .unwrap_or_else(|_| Err(Error::last("listen for Alt+Tab")))?;
+            .unwrap_or_else(|_| Err(Error::last("listen for the keys")))?;
         Ok(Self {
-            commands,
+            wanted,
+            taken,
             shared,
             thread,
             running: Some(running),
         })
     }
 
+    #[must_use]
+    pub fn wanted(&self) -> Wanted {
+        self.wanted
+    }
+
     /// What was pressed since the last call.
     #[must_use]
-    pub fn take(&self) -> Vec<Command> {
+    pub fn take(&self) -> Vec<Taken> {
         self.shared.waiting.store(0, Ordering::Release);
-        self.commands.try_iter().collect()
+        self.taken.try_iter().collect()
     }
 
     /// The switch ended other than by a key; the next key that comes is not for it.
@@ -89,7 +115,7 @@ impl SwitchKeys {
     }
 }
 
-impl Drop for SwitchKeys {
+impl Drop for TakenKeys {
     fn drop(&mut self) {
         // SAFETY: the thread made its message queue before it gave its id, and it runs until
         // this message.
@@ -101,30 +127,62 @@ impl Drop for SwitchKeys {
 }
 
 struct Listener {
-    keys: Switching,
-    sender: Sender<Command>,
+    switching: Option<Switching>,
+    shortcuts: Option<Shortcuts>,
+    sender: Sender<Taken>,
     waker: Waker,
     shared: Arc<Shared>,
 }
 
 impl Listener {
-    fn hear(&mut self, stroke: Stroke) -> Answer {
+    /// Returns whether the key is taken from everyone else.
+    fn hear(&mut self, event: &KBDLLHOOKSTRUCT) -> bool {
+        if let Some(keys) = &mut self.shortcuts
+            && let Some(stroke) = shortcut_stroke(event)
+        {
+            let answer = keys.stroke(stroke, self.shared.is_ready());
+            if answer.taken && stroke.down {
+                // Explorer hears the Windows key go down and up. With nothing in between that
+                // opens the Start menu.
+                input::send_no_key();
+            }
+            self.pass_on(answer.shortcut.map(Taken::Shortcut));
+            return answer.taken;
+        }
+        let Some(keys) = &mut self.switching else {
+            return false;
+        };
         if self.shared.ended.swap(false, Ordering::AcqRel) {
-            self.keys.end();
+            keys.end();
         }
-        let now = ticks();
-        let waiting = self.shared.waiting.load(Ordering::Acquire);
-        let ready = waiting == 0 || now.saturating_sub(waiting) < PATIENCE.as_millis() as u64;
-        let answer = self.keys.stroke(stroke, ready);
-        if let Some(command) = answer.command {
-            if waiting == 0 {
-                self.shared.waiting.store(now, Ordering::Release);
-            }
-            if self.sender.send(command).is_ok() {
-                self.waker.wake();
-            }
+        let stroke = stroke(event);
+        let answer = keys.stroke(stroke, self.shared.is_ready());
+        if answer.taken && stroke.key == Key::Tab && stroke.down {
+            // The program in front hears Alt go down and up. With nothing in between that
+            // opens its menu.
+            input::send_no_key();
         }
-        answer
+        self.pass_on(answer.command.map(Taken::Switch));
+        answer.taken
+    }
+
+    fn pass_on(&self, taken: Option<Taken>) {
+        let Some(taken) = taken else {
+            return;
+        };
+        let waiting = &self.shared.waiting;
+        let _ = waiting.compare_exchange(0, ticks(), Ordering::AcqRel, Ordering::Acquire);
+        if self.sender.send(taken).is_ok() {
+            self.waker.wake();
+        }
+    }
+}
+
+impl Shared {
+    /// Whether the window's thread keeps up.
+    fn is_ready(&self) -> bool {
+        let waiting = self.waiting.load(Ordering::Acquire);
+        waiting == 0 || ticks().saturating_sub(waiting) < PATIENCE.as_millis() as u64
     }
 }
 
@@ -179,7 +237,7 @@ fn set_hook() -> Result<Hook> {
     // SAFETY: `on_key` has the signature of this kind of hook, and lives as long as the module.
     unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), Some(module.into()), 0) }
         .map(Hook)
-        .context("listen for Alt+Tab")
+        .context("listen for the keys")
 }
 
 unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -187,24 +245,36 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         // SAFETY: for this code and kind of hook `lparam` points to this structure during the
         // call.
         let key = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        let stroke = stroke(key);
-        let answer = LISTENER.with(|slot| {
+        let taken = LISTENER.with(|slot| {
             slot.try_borrow_mut()
                 .ok()
-                .and_then(|mut listener| listener.as_mut().map(|l| l.hear(stroke)))
+                .and_then(|mut listener| listener.as_mut().map(|listener| listener.hear(key)))
                 .unwrap_or_default()
         });
-        if answer.taken && stroke.key == Key::Tab && stroke.down {
-            // The program in front hears Alt go down and up. With nothing in between that
-            // opens its menu.
-            input::send_no_key();
-        }
-        if answer.taken {
+        if taken {
             return LRESULT(1);
         }
     }
     // SAFETY: passes the arguments on unchanged.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// `None` for a key that is in no shortcut.
+fn shortcut_stroke(event: &KBDLLHOOKSTRUCT) -> Option<shortcuts::Stroke> {
+    const DIGITS: std::ops::RangeInclusive<u16> = VK_1.0..=VK_9.0;
+    let key = match event.vkCode as u16 {
+        code if DIGITS.contains(&code) => shortcuts::Key::Digit((code - VK_0.0) as u8),
+        code if code == VK_T.0 => shortcuts::Key::T,
+        _ => return None,
+    };
+    let windows = [VK_LWIN, VK_RWIN].into_iter().any(is_held);
+    Some(shortcuts::Stroke {
+        key,
+        down: !event.flags.contains(LLKHF_UP),
+        windows,
+        shift: windows && is_held(VK_SHIFT),
+        other: windows && [VK_CONTROL, VK_MENU].into_iter().any(is_held),
+    })
 }
 
 fn stroke(event: &KBDLLHOOKSTRUCT) -> Stroke {
@@ -252,6 +322,19 @@ mod tests {
             vkCode: u32::from(key.0),
             flags,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_digits_and_t_are_in_shortcuts() {
+        for code in 0..=0xFF {
+            let key = shortcut_stroke(&event(VIRTUAL_KEY(code), LLKHF_UP)).map(|s| s.key);
+            let expected = match code {
+                0x31..=0x39 => Some(shortcuts::Key::Digit((code - 0x30) as u8)),
+                0x54 => Some(shortcuts::Key::T),
+                _ => None,
+            };
+            assert_eq!(key, expected);
         }
     }
 

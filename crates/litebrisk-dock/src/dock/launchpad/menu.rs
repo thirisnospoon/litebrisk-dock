@@ -1,38 +1,46 @@
-//! The menu of a program: to the folder of tools or out of it, and out of sight or back.
+//! The launchpad's menus: of a program, to the folder of tools or out of it and out of sight or
+//! back; of a file; and of the power button.
 
+use domain::launchpad::Order;
 use platform::PointPx;
 use platform::compose::{Layer, RectF, Transform};
-use platform::window::{Button, Event};
+use platform::session::End;
+use platform::window::{Button, Event, WindowRef};
 
+use super::Request;
 use super::board::{CellId, Kit};
 use super::look;
+use super::power;
 use super::view::{VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP, View};
 use crate::dock::draw::{draw_background, rounded};
 use crate::dock::style;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Command {
-    ToTools,
-    OutOfTools,
-    Hide,
-    Unhide,
+/// What a row does, and to which program or file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Command {
+    ToTools(String),
+    OutOfTools(String),
+    Hide(String),
+    Unhide(String),
+    Reveal(String),
+    End(End),
 }
 
 impl Command {
-    fn label(self) -> &'static str {
+    fn label(&self) -> &'static str {
         match self {
-            Self::ToTools => "Move to Tools",
-            Self::OutOfTools => "Move out of Tools",
-            Self::Hide => "Hide",
-            Self::Unhide => "Unhide",
+            Self::ToTools(_) => "Move to Tools",
+            Self::OutOfTools(_) => "Move out of Tools",
+            Self::Hide(_) => "Hide",
+            Self::Unhide(_) => "Unhide",
+            Self::Reveal(_) => "Show in folder",
+            Self::End(end) => power::label(*end),
         }
     }
 }
 
 pub(super) struct Menu {
-    /// The program it is for.
-    id: String,
-    commands: [Command; 2],
+    commands: Vec<Command>,
     /// The height of a command, and the room above the first.
     row: f32,
     room: f32,
@@ -43,25 +51,30 @@ pub(super) struct Menu {
 }
 
 impl Menu {
+    /// Whether a menu grows up or down from the point it opens at.
+    pub(super) const ABOVE: bool = true;
+    pub(super) const BELOW: bool = false;
+
     fn new(
         kit: &Kit,
         slot: &Layer,
-        (id, commands): (String, [Command; 2]),
-        at: (f32, f32),
+        commands: Vec<Command>,
+        (at, above): ((f32, f32), bool),
         screen: RectF,
     ) -> platform::Result<Self> {
         let font = kit.font(style::TEXT_SIZE, 400);
-        let texts = [
-            kit.fonts.layout(commands[0].label(), font)?,
-            kit.fonts.layout(commands[1].label(), font)?,
-        ];
-        let widest = texts[0].width.max(texts[1].width);
+        let texts = commands
+            .iter()
+            .map(|command| kit.fonts.layout(command.label(), font))
+            .collect::<platform::Result<Vec<_>>>()?;
+        let widest = texts.iter().map(|text| text.width).fold(0.0, f32::max);
         let (room, row) = (kit.px(look::MENU_ROOM), kit.px(look::MENU_ROW));
         let wide = (widest + 2.0 * kit.px(look::MENU_INSET)).ceil();
         let (width, height) = (wide + 2.0 * room, texts.len() as f32 * row + 2.0 * room);
         // Under the pointer, and inside the screen.
         let left = at.0.min(screen.right - width).max(screen.left).round();
-        let top = at.1.min(screen.bottom - height).max(screen.top).round();
+        let top = if above { at.1 - height } else { at.1 };
+        let top = top.min(screen.bottom - height).max(screen.top).round();
 
         let layer = kit.compositor.create_layer()?;
         layer.set_image(Some(&draw_background(
@@ -100,7 +113,6 @@ impl Menu {
         }
         slot.add(&layer)?;
         Ok(Self {
-            id,
             commands,
             row,
             room,
@@ -130,27 +142,40 @@ impl Menu {
 }
 
 impl View {
-    /// Shows the menu of the program at `index` of the board in use; a folder has none.
+    /// Shows the menu of the program or file at `index` of the board in use; others have none.
     pub(super) fn open_menu(&mut self, index: usize, at: (f32, f32), chosen: bool) {
-        let Some(CellId::App(id)) = self.board().0.cell(index).map(|cell| cell.id.clone()) else {
-            return;
+        let commands = match self.board().0.cell(index).map(|cell| cell.id.clone()) {
+            Some(CellId::App(id)) => {
+                let Some(order) = &self.library.order else {
+                    return;
+                };
+                vec![
+                    if order.is_tool(&id) {
+                        Command::OutOfTools(id.clone())
+                    } else {
+                        Command::ToTools(id.clone())
+                    },
+                    if order.is_hidden(&id) {
+                        Command::Unhide(id)
+                    } else {
+                        Command::Hide(id)
+                    },
+                ]
+            }
+            Some(CellId::File(path)) => vec![Command::Reveal(path)],
+            _ => return,
         };
-        let Some(order) = &self.library.order else {
-            return;
-        };
-        let commands = [
-            if order.is_tool(&id) {
-                Command::OutOfTools
-            } else {
-                Command::ToTools
-            },
-            if order.is_hidden(&id) {
-                Command::Unhide
-            } else {
-                Command::Hide
-            },
-        ];
-        match Menu::new(&self.kit, &self.lifted, (id, commands), at, self.screen) {
+        self.show_menu(commands, at, Menu::BELOW, chosen);
+    }
+
+    pub(super) fn show_menu(
+        &mut self,
+        commands: Vec<Command>,
+        at: (f32, f32),
+        above: bool,
+        chosen: bool,
+    ) {
+        match Menu::new(&self.kit, &self.lifted, commands, (at, above), self.screen) {
             Ok(menu) => {
                 self.menu = Some(menu);
                 self.choose_command(chosen.then_some(0));
@@ -187,7 +212,7 @@ impl View {
     }
 
     /// Handles an event while the menu is open. False when the rest should see it.
-    pub(super) fn menu_event(&mut self, event: &Event) -> bool {
+    pub(super) fn menu_event(&mut self, window: WindowRef, event: &Event) -> bool {
         let Some(menu) = &self.menu else {
             return false;
         };
@@ -205,19 +230,25 @@ impl View {
             Event::ButtonDown(..) => true,
             Event::ButtonUp(_, point) => {
                 if let Some(index) = menu.command_at(point) {
-                    self.run_command(index);
+                    self.run_command(window, index);
                 }
                 true
             }
             Event::Key(VK_RETURN) => {
                 if let Some(index) = menu.chosen {
-                    self.run_command(index);
+                    self.run_command(window, index);
                 }
                 true
             }
-            Event::Key(VK_UP | VK_DOWN) => {
-                // Of two, the other one.
-                self.choose_command(Some(menu.chosen.map_or(0, |index| 1 - index)));
+            Event::Key(key @ (VK_UP | VK_DOWN)) => {
+                let count = menu.commands.len();
+                let next = match (menu.chosen, key) {
+                    (Some(at), VK_DOWN) => (at + 1) % count,
+                    (Some(at), _) => (at + count - 1) % count,
+                    (None, VK_DOWN) => 0,
+                    (None, _) => count - 1,
+                };
+                self.choose_command(Some(next));
                 true
             }
             Event::Key(VK_ESCAPE) => {
@@ -229,21 +260,28 @@ impl View {
         }
     }
 
-    fn run_command(&mut self, index: usize) {
-        let of = |menu: &Menu| Some((menu.id.clone(), *menu.commands.get(index)?));
-        let Some((id, command)) = self.menu.as_ref().and_then(of) else {
+    fn run_command(&mut self, window: WindowRef, index: usize) {
+        let of = |menu: &Menu| menu.commands.get(index).cloned();
+        let Some(command) = self.menu.as_ref().and_then(of) else {
             return;
         };
         self.close_menu();
+        match command {
+            Command::End(end) => self.leave(window, Request::End(end)),
+            Command::Reveal(path) => self.leave(window, Request::Reveal(path)),
+            Command::OutOfTools(id) => self.reorder(|order| order.move_from_tools(&id)),
+            Command::ToTools(id) => self.reorder(|order| order.move_to_tools(&id)),
+            Command::Hide(id) => self.reorder(|order| order.set_hidden(&id, true)),
+            Command::Unhide(id) => self.reorder(|order| order.set_hidden(&id, false)),
+        }
+    }
+
+    fn reorder(&mut self, change: impl FnOnce(&mut Order)) {
         let Some(order) = &mut self.library.order else {
             return;
         };
         let before = order.clone();
-        match command {
-            Command::OutOfTools => order.move_from_tools(&id),
-            Command::ToTools => order.move_to_tools(&id),
-            Command::Hide | Command::Unhide => order.set_hidden(&id, command == Command::Hide),
-        }
+        change(order);
         // The folder it was in may be gone or elsewhere in the order.
         self.close_folder();
         self.save_if_changed(&before);

@@ -12,7 +12,7 @@ use platform::apps::{self, WindowId};
 use platform::input;
 use platform::monitor::Monitor;
 use platform::shell::Pixels;
-use platform::switch_keys;
+use platform::taken_keys;
 use platform::window::{Options, Window};
 use store::Log;
 
@@ -110,7 +110,7 @@ impl Switcher {
         let Some(pending) = self.pending.take() else {
             return;
         };
-        if !switch_keys::alt_held() {
+        if !taken_keys::alt_held() {
             // Its release was not heard, or it would have chosen by now.
             return;
         }

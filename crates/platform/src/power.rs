@@ -4,6 +4,7 @@
 //! them. They are looked up at run time, and without them there are no modes. The calls ask
 //! the power service; make them from a worker thread.
 
+use std::marker::PhantomData;
 use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{
@@ -13,8 +14,9 @@ use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows::Win32::System::Power::{
-    GetSystemPowerStatus, HPOWERNOTIFY, PowerGetActiveScheme, PowerReadACValueIndex,
-    RegisterPowerSettingNotification, SYSTEM_POWER_STATUS, UnregisterPowerSettingNotification,
+    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, GetSystemPowerStatus, HPOWERNOTIFY,
+    PowerGetActiveScheme, PowerReadACValueIndex, RegisterPowerSettingNotification,
+    SYSTEM_POWER_STATUS, SetThreadExecutionState, UnregisterPowerSettingNotification,
 };
 use windows::Win32::System::SystemServices::{
     GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_POWER_SAVING_STATUS,
@@ -37,6 +39,29 @@ pub struct Battery {
     pub saver: bool,
     /// Windows' estimate of the time left, while on battery and once it has one.
     pub minutes_left: Option<u32>,
+}
+
+/// Keeps the PC and its screen on until dropped, on the thread that made it. Closing the lid and
+/// the power button still put the PC to sleep.
+#[derive(Debug)]
+pub struct KeepAwake(PhantomData<*const ()>);
+
+impl KeepAwake {
+    pub fn new() -> Result<Self> {
+        let state = ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED;
+        // SAFETY: plain flags; 0 tells that they were refused.
+        if unsafe { SetThreadExecutionState(state) }.0 == 0 {
+            return Err(Error::last("keep the PC awake"));
+        }
+        Ok(Self(PhantomData))
+    }
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        // SAFETY: a plain flag, which takes back those set by `new`.
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+    }
 }
 
 /// `None` when the PC has no battery, or Windows does not know its charge now.

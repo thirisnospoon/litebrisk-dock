@@ -23,6 +23,16 @@ impl AppKey {
         }
     }
 
+    #[must_use]
+    pub fn app_id(&self) -> Option<&str> {
+        self.app_id.as_deref()
+    }
+
+    #[must_use]
+    pub fn exe(&self) -> Option<&str> {
+        self.exe.as_deref()
+    }
+
     /// A key that names nothing matches nothing: a pin whose target could not be read.
     #[must_use]
     pub fn is_known(&self) -> bool {
@@ -99,6 +109,37 @@ pub fn arrange<W: Copy>(
         })
         .collect();
     Arrangement { pinned, others }
+}
+
+/// The places of `shown` and, among them, of the apps in `places` that are not running now, so
+/// each comes back to where the user left it. Both have for each app how many pins it is shown
+/// after, in the order they are shown.
+#[must_use]
+pub fn with_absent(shown: &[(AppKey, usize)], places: &[(AppKey, usize)]) -> Vec<(AppKey, usize)> {
+    let mut all = shown.to_vec();
+    let mut before: Option<&AppKey> = None;
+    for (key, after) in places {
+        if !all.iter().any(|(seen, _)| seen.same_app(key)) {
+            let at = before
+                .and_then(|before| all.iter().position(|(seen, _)| seen.same_app(before)))
+                .map_or(0, |at| at + 1);
+            all.insert(at, (key.clone(), *after));
+        }
+        before = Some(key);
+    }
+    all.sort_by_key(|(_, after)| *after);
+    all
+}
+
+/// Where a place after `after` of the old pins is among the new ones: after the same pin, or,
+/// when that is gone, after the nearest one before it that is left.
+#[must_use]
+pub fn moved_place<P: PartialEq>(after: usize, old: &[P], new: &[P]) -> usize {
+    old.iter()
+        .take(after)
+        .rev()
+        .find_map(|pin| new.iter().position(|other| other == pin))
+        .map_or(0, |at| at + 1)
 }
 
 #[cfg(test)]
@@ -204,6 +245,51 @@ mod tests {
         let arranged = arrange(&[], &windows, &previous);
         let order: Vec<AppKey> = arranged.others.into_iter().map(|other| other.key).collect();
         assert_eq!(order, vec![id("x"), id("y"), id("z")]);
+    }
+
+    #[test]
+    fn a_closed_app_comes_back_to_its_place() {
+        let pins = [id("a"), id("b")];
+        let places = [(id("x"), 1), (id("y"), 1), (id("z"), 2)];
+        // "y" is not running, and "new" was never placed.
+        let shown_now = [(id("x"), 1), (id("z"), 2), (id("new"), 2)];
+        let known = with_absent(&shown_now, &places);
+        assert_eq!(
+            known,
+            [(id("x"), 1), (id("y"), 1), (id("z"), 2), (id("new"), 2)]
+        );
+        let windows = [(1, id("y")), (2, id("new")), (3, id("z")), (4, id("x"))];
+        assert_eq!(
+            shown(&arrange(&pins, &windows, &known)),
+            vec![
+                (id("x"), vec![4], 1),
+                (id("y"), vec![1], 1),
+                (id("z"), vec![3], 2),
+                (id("new"), vec![2], 2)
+            ]
+        );
+    }
+
+    #[test]
+    fn after_a_restart_every_place_is_from_the_last_time() {
+        let places = [(id("x"), 0), (id("y"), 2)];
+        assert_eq!(with_absent(&[], &places), places);
+    }
+
+    #[test]
+    fn an_app_moved_since_is_where_it_is_now() {
+        let places = [(id("x"), 0), (id("y"), 0)];
+        let now = [(id("y"), 0), (id("x"), 1)];
+        assert_eq!(with_absent(&now, &places), now);
+    }
+
+    #[test]
+    fn a_place_follows_the_pin_before_it() {
+        assert_eq!(moved_place(2, &["a", "b", "c"], &["b", "a", "c"]), 1);
+        assert_eq!(moved_place(2, &["a", "b", "c"], &["a", "c"]), 1);
+        assert_eq!(moved_place(1, &["a", "b"], &["b"]), 0);
+        assert_eq!(moved_place(9, &["a"], &["n", "a"]), 2);
+        assert_eq!(moved_place(0, &["a"], &["n", "a"]), 0);
     }
 
     #[test]

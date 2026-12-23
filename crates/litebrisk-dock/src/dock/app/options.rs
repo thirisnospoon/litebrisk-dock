@@ -57,9 +57,11 @@ impl Dock {
             Control::BottomMargin => look.bottom_margin,
             Control::Magnification => u32::from(look.magnification),
             Control::BatteryPercent => u32::from(self.settings.battery_percent),
+            Control::EveryMonitor => u32::from(self.settings.every_monitor),
             Control::RecycleBin => u32::from(self.settings.recycle_bin),
             Control::WindowsKey => u32::from(self.settings.windows_key),
             Control::AltTab => u32::from(self.settings.alt_tab),
+            Control::DockKeys => u32::from(self.settings.dock_keys),
             Control::Autostart => u32::from(self.autostart.on == Some(true)),
             Control::CheckUpdates => u32::from(self.settings.check_updates),
             Control::IdleUpdates => u32::from(self.settings.idle_updates),
@@ -240,10 +242,12 @@ impl Dock {
             Control::MagnifiedSize => self.settings.set_magnified_size(value),
             Control::BottomMargin => self.settings.set_bottom_margin(value),
             Control::Back
+            | Control::EveryMonitor
             | Control::RecycleBin
             | Control::BatteryPercent
             | Control::WindowsKey
             | Control::AltTab
+            | Control::DockKeys
             | Control::Autostart
             | Control::CheckUpdates
             | Control::IdleUpdates => {}

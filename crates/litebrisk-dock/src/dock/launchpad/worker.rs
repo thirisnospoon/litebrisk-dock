@@ -2,18 +2,23 @@
 //! window; what is still to look up when it closes is skipped. Launching and saving run on
 //! the dock's own thread, which outlives the window.
 
+use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use domain::launchpad::{MAX_APPS, Order};
+use domain::launchpad::{MAX_APPS, Order, rank};
+use platform::files::{self, Files};
 use platform::shell::{self, Apartment, Pixels, Program};
 use platform::window::Waker;
 use store::cache::Cache;
 use store::{Loaded, launchpad as file};
 
+use super::super::file_labels::labels;
 use super::icons::Key;
-use super::{loader, picture};
+use super::{icons, loader, picture};
 
 pub(super) enum Job {
     /// The order from its file; asked for once per run of the dock.
@@ -23,7 +28,20 @@ pub(super) enum Job {
     Programs,
     /// The backdrop for the monitor with this id.
     Backdrop(String),
+    /// The user's files whose names answer this, in lower case. The first search walks their
+    /// folders, and what it found lasts as long as the window.
+    Files(String),
 }
+
+/// A file or a folder the search found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FoundFile {
+    pub(super) name: String,
+    pub(super) path: String,
+}
+
+/// The most files one search shows.
+const MOST_FILES: usize = 24;
 
 pub(super) enum Done {
     Order {
@@ -37,12 +55,24 @@ pub(super) enum Done {
     Programs(platform::Result<Vec<Program>>),
     Backdrop(platform::Result<Option<Pixels>>),
     Icon(Key, Option<Pixels>),
+    Files {
+        query: String,
+        found: Vec<FoundFile>,
+    },
 }
 
 pub(super) struct Worker {
     jobs: Sender<Job>,
     icons: Sender<Key>,
     done: Receiver<Done>,
+    /// Ends a walk over the files when the window closes in the middle of it.
+    closed: Arc<AtomicBool>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Worker {
@@ -57,18 +87,26 @@ impl Worker {
                 waker.wake();
             })?
         };
+        let closed = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&closed);
         thread::Builder::new()
             .name("launchpad".into())
             .spawn(move || {
                 // Without COM every call below fails and says so.
                 let _apartment = Apartment::enter();
+                let mut files = None;
                 for job in inbox {
-                    if outbox.send(run(job)).is_err() || !waker.wake() {
+                    if outbox.send(run(job, &mut files, &stopped)).is_err() || !waker.wake() {
                         break;
                     }
                 }
             })?;
-        Ok(Self { jobs, icons, done })
+        Ok(Self {
+            jobs,
+            icons,
+            done,
+            closed,
+        })
     }
 
     /// Queues `job`. A thread that has stopped drops it.
@@ -86,7 +124,7 @@ impl Worker {
     }
 }
 
-fn run(job: Job) -> Done {
+fn run(job: Job, files: &mut Option<Files>, stopped: &AtomicBool) -> Done {
     match job {
         Job::Order(path) => load(&path),
         Job::Cache(path) => Done::Cache(Cache::load(&path)),
@@ -94,7 +132,38 @@ fn run(job: Job) -> Done {
         Job::Backdrop(monitor) => {
             Done::Backdrop(shell::wallpaper(&monitor).map(|picture| picture.map(picture::soften)))
         }
+        Job::Files(query) => {
+            let files = files.get_or_insert_with(|| {
+                files::walk(&files::places(), || stopped.load(Ordering::Relaxed))
+            });
+            Done::Files {
+                found: search(files, &query),
+                query,
+            }
+        }
     }
+}
+
+/// The best answers among the files, the last changed first among equals.
+fn search(files: &Files, query: &str) -> Vec<FoundFile> {
+    let mut found: Vec<_> = files
+        .found
+        .iter()
+        .filter_map(|file| Some((rank(&file.name.to_lowercase(), query)?, file)))
+        .collect();
+    found.sort_by_key(|(rank, file)| (*rank, Reverse(file.changed)));
+    let paths: Vec<String> = found
+        .into_iter()
+        .filter_map(|(_, file)| files.path(file)?.into_os_string().into_string().ok())
+        // Longer ones cannot be asked for an icon.
+        .filter(|path| icons::file_id(path).len() <= loader::MAX_ID as usize)
+        .take(MOST_FILES)
+        .collect();
+    labels(&paths)
+        .into_iter()
+        .zip(paths)
+        .map(|(name, path)| FoundFile { name, path })
+        .collect()
 }
 
 fn load(path: &Path) -> Done {

@@ -10,7 +10,7 @@ use platform::text::Text;
 use platform::window::WindowRef;
 
 use super::area::Hit;
-use super::{Dock, Kind, LAUNCHPAD};
+use super::{Dock, Kind, LAUNCHPAD, marks};
 use crate::dock::panel::Part;
 use crate::dock::style;
 use crate::dock::worker::Job;
@@ -107,7 +107,7 @@ impl Dock {
         match self.notifications.hover {
             // The hidden icons cover the place above the slots.
             Some(Hit::Slot(_)) if self.notifications_open() => None,
-            Some(hit @ (Hit::Slot(_) | Hit::Cell(_))) => Some(About::Area(hit)),
+            Some(hit @ (Hit::Slot(_) | Hit::Cell(_) | Hit::Corner)) => Some(About::Area(hit)),
             Some(_) => None,
             // The previews name the windows.
             None if self.previews_open() => None,
@@ -266,7 +266,14 @@ impl Dock {
                     }
                 })
                 .into_iter()
+                .chain(
+                    self.items
+                        .get(index)
+                        .and_then(|item| self.marks_of(item).progress)
+                        .map(marks::describe),
+                )
                 .collect(),
+            About::Area(Hit::Corner) => vec!["Show desktop".to_owned()],
             About::Area(hit) => {
                 let text = match self.part_at(hit) {
                     Some(Part::Arrow) => "Show hidden icons".to_owned(),
@@ -309,7 +316,7 @@ impl Dock {
             About::Area(hit) => {
                 let rect = self.hit_rect(hit)?;
                 let top = match hit {
-                    Hit::Slot(_) => geometry.panel_top,
+                    Hit::Slot(_) | Hit::Corner => geometry.panel_top,
                     _ => rect.top,
                 };
                 Some(((rect.left + rect.right) / 2.0, top - gap))

@@ -4,15 +4,31 @@
 use std::collections::{HashMap, HashSet};
 
 use platform::compose::{Compositor, Image};
-use platform::shell::Pixels;
+use platform::shell::{Pixels, program_item};
 
 /// How many are with the shell thread at once.
 const ASKED: usize = 8;
 /// Past this many, those far from the page shown are dropped.
 const MOST: usize = 400;
 
-/// A program's icon at a size in pixels.
+/// A program's icon at a size in pixels, or a file's: see [`file_id`].
 pub(super) type Key = (String, u32);
+
+/// Before the path of a file; no program's id begins with it.
+const FILE: &str = "file:";
+
+/// What names a file's icon.
+pub(super) fn file_id(path: &str) -> String {
+    format!("{FILE}{path}")
+}
+
+/// The shell name of what an icon is of.
+pub(super) fn shell_name(id: &str) -> String {
+    match id.strip_prefix(FILE) {
+        Some(path) => path.to_owned(),
+        None => program_item(id),
+    }
+}
 
 enum Slot {
     Asked,
@@ -133,6 +149,12 @@ impl Icons {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_and_programs_are_told_apart() {
+        assert_eq!(shell_name(&file_id(r"C:\a.txt")), r"C:\a.txt");
+        assert_eq!(shell_name(r"C:\a.exe"), r"shell:AppsFolder\C:\a.exe");
+    }
 
     #[test]
     fn a_few_are_asked_for_at_a_time_and_once() {

@@ -249,7 +249,7 @@ impl Dock {
         if let Some(to) = to {
             self.items.insert(to, item);
         }
-        self.save_pins();
+        self.save_row();
         self.let_go(window, &carry, name, to);
     }
 

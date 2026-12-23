@@ -13,8 +13,12 @@ use domain::apps::AppKey;
 use domain::launchpad::Order;
 use platform::apps::{self, WindowId};
 use platform::autostart;
+use platform::brightness;
+use platform::drop_files;
 use platform::network::{self, Network, NetworkWatch};
 use platform::power::{self, PowerMode};
+use platform::recent_files::{self, OpenedBy};
+use platform::session::{self, End};
 use platform::shell::{self, Apartment, Pixels};
 use platform::signal::Signal;
 use platform::sound::{Sound, Source, SourceVolume, Volume};
@@ -28,6 +32,8 @@ use crate::product::AUTOSTART_TASK;
 
 /// The most apps whose shell names are remembered between listings.
 const MAX_NAMES: usize = 256;
+/// The most recent files a menu shows.
+const MOST_RECENT: usize = 6;
 
 pub(crate) enum Job {
     Icon {
@@ -38,16 +44,23 @@ pub(crate) enum Job {
     },
     Launch {
         name: String,
+        /// As administrator.
+        elevated: bool,
     },
+    /// Opens files with an app: a program by its path, or a Store app by its id.
+    OpenWith { app: Opener, files: Vec<String> },
+    /// Finds what an item opened last; `name` is the item's.
+    Recent { name: String, by: OpenedBy },
+    /// Shows a file in its folder.
+    Reveal { path: String },
+    /// Minimizes every window, or brings them back.
+    ShowDesktop,
+    /// Locks, ends the session or turns the PC off.
+    End(End),
     /// What the app of an item is called.
-    Title {
-        name: String,
-    },
+    Title { name: String },
     /// What names the app each pin opens.
-    Identify {
-        generation: u64,
-        names: Vec<String>,
-    },
+    Identify { generation: u64, names: Vec<String> },
     /// The windows the taskbar would show.
     Windows,
     /// Draws a copy of a tray icon at `size` pixels.
@@ -58,24 +71,13 @@ pub(crate) enum Job {
         size: u32,
     },
     /// Writes the settings; jobs run in order, so the last save wins.
-    Save {
-        settings: Settings,
-        path: PathBuf,
-    },
+    Save { settings: Settings, path: PathBuf },
     /// Writes the programs and icons the launchpad shows first.
-    SaveCache {
-        cache: Cache,
-        path: PathBuf,
-    },
+    SaveCache { cache: Cache, path: PathBuf },
     /// Writes the launchpad's order, likewise.
-    SaveOrder {
-        order: Order,
-        path: PathBuf,
-    },
+    SaveOrder { order: Order, path: PathBuf },
     /// Turns the start at sign-in on or off, or only reads it (`None`).
-    Autostart {
-        turn: Option<bool>,
-    },
+    Autostart { turn: Option<bool> },
     /// Reads the volume, after changing it when `change` says so. The first one also starts
     /// raising the signal when it changes.
     Sound {
@@ -89,18 +91,21 @@ pub(crate) enum Job {
         percent: u8,
     },
     /// Reads the volume of each program with sound.
-    Mixer {
-        signal: Signal,
-    },
+    Mixer { signal: Signal },
     /// Reads the network. The first one also starts raising the signal when it changes.
-    Network {
-        signal: Signal,
-    },
+    Network { signal: Signal },
     /// Reads the power mode of a power source, after setting it to `set`.
     PowerMode {
         plugged_in: bool,
         set: Option<PowerMode>,
     },
+}
+
+/// What opens files dropped on an item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Opener {
+    Program(String),
+    StoreApp(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -122,6 +127,10 @@ pub(crate) struct Running {
 }
 
 pub(crate) enum Done {
+    Recent {
+        name: String,
+        result: platform::Result<Vec<PathBuf>>,
+    },
     Icon {
         generation: u64,
         name: String,
@@ -159,6 +168,8 @@ pub(crate) enum Done {
         set: Option<PowerMode>,
         /// `None` when the active power plan has no modes.
         result: platform::Result<Option<PowerMode>>,
+        /// Of the PC's own screen, in percent.
+        brightness: Option<u8>,
     },
     TrayIcon {
         generation: u64,
@@ -232,8 +243,31 @@ fn run(job: Job, kept: &mut Kept) -> Done {
             result: shell::icon(&name, size),
             name,
         },
-        Job::Launch { name } => Done::Launch {
-            result: shell::launch(&name),
+        Job::Launch { name, elevated } => Done::Launch {
+            result: if elevated {
+                shell::launch_elevated(&name)
+            } else {
+                shell::launch(&name)
+            },
+        },
+        Job::Recent { name, by } => Done::Recent {
+            result: recent_files::find(&by, MOST_RECENT),
+            name,
+        },
+        Job::OpenWith { app, files } => Done::Launch {
+            result: match app {
+                Opener::Program(exe) => drop_files::open_with_program(&exe, &files),
+                Opener::StoreApp(id) => drop_files::open_with_app(&id, &files),
+            },
+        },
+        Job::Reveal { path } => Done::Launch {
+            result: shell::reveal(&path),
+        },
+        Job::End(how) => Done::Launch {
+            result: session::end(how),
+        },
+        Job::ShowDesktop => Done::Launch {
+            result: shell::toggle_desktop(),
         },
         Job::Title { name } => Done::Title {
             result: shell::title(&name),
@@ -273,7 +307,7 @@ fn run(job: Job, kept: &mut Kept) -> Done {
             signal,
             channel,
             percent,
-        } => Done::Level(kept.set_level(signal, &channel, f32::from(percent) / 100.0)),
+        } => Done::Level(kept.set_level(signal, &channel, percent)),
         Job::Mixer { signal } => Done::Mixer(kept.mixer(signal)),
         Job::Network { signal } => Done::Network(kept.network(signal)),
         Job::PowerMode { plugged_in, set } => Done::PowerMode {
@@ -282,6 +316,7 @@ fn run(job: Job, kept: &mut Kept) -> Done {
             result: set
                 .map_or(Ok(()), |mode| power::set_mode(plugged_in, mode))
                 .and_then(|()| power::mode(plugged_in)),
+            brightness: brightness::read(),
         },
         Job::Windows => Done::Windows(
             apps::app_windows()
@@ -321,7 +356,13 @@ fn fail(job: Job, error: &platform::Error) -> Done {
             name,
             result: Err(error.clone()),
         },
-        Job::Launch { .. } => Done::Launch {
+        Job::Launch { .. } | Job::OpenWith { .. } | Job::Reveal { .. } | Job::ShowDesktop => {
+            Done::Launch {
+                result: Err(error.clone()),
+            }
+        }
+        Job::Recent { name, .. } => Done::Recent {
+            name,
             result: Err(error.clone()),
         },
         Job::Title { name } => Done::Title {
@@ -341,12 +382,16 @@ fn fail(job: Job, error: &platform::Error) -> Done {
             plugged_in,
             set,
             result: Err(error.clone()),
+            brightness: None,
         },
         Job::Autostart { turn } => Done::Autostart {
             turn,
             result: Err(error.clone()),
         },
-        // Saving and drawing tray icons need no COM.
+        // Ending the session, saving and drawing tray icons need no COM.
+        Job::End(how) => Done::Launch {
+            result: session::end(how),
+        },
         Job::SaveCache { cache, path } => Done::Save {
             result: cache.save(&path),
         },
@@ -410,11 +455,17 @@ impl Kept {
         })
     }
 
-    fn set_level(&mut self, signal: Signal, channel: &Channel, level: f32) -> platform::Result<()> {
-        let sound = self.output(signal)?;
+    fn set_level(
+        &mut self,
+        signal: Signal,
+        channel: &Channel,
+        percent: u8,
+    ) -> platform::Result<()> {
+        let level = f32::from(percent) / 100.0;
         match channel {
-            Channel::Device => sound.set(level),
-            Channel::Source(source) => sound.set_source(source, level),
+            Channel::Screen => brightness::set(percent),
+            Channel::Device => self.output(signal)?.set(level),
+            Channel::Source(source) => self.output(signal)?.set_source(source, level),
         }
     }
 

@@ -11,7 +11,7 @@ use platform::apps::{self, WindowId};
 use platform::compose::{Color, Compositor, Layer, Paint, RectF, Transform};
 use platform::monitor::Monitor;
 use platform::shell::Pixels;
-use platform::switch_keys;
+use platform::taken_keys;
 use platform::text::{Font, Fonts};
 use platform::thumbnail::Thumbnail;
 use platform::window::{Button, Event, Handler, WindowRef};
@@ -290,7 +290,7 @@ impl View {
         if !self.choosing {
             return;
         }
-        if !switch_keys::alt_held() {
+        if !taken_keys::alt_held() {
             self.log
                 .info(format_args!("switcher closed: Alt is no longer held"));
             return self.leave();

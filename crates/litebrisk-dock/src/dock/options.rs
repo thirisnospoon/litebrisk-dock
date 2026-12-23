@@ -32,10 +32,12 @@ pub(crate) enum Control {
     Magnification,
     MagnifiedSize,
     BottomMargin,
+    EveryMonitor,
     RecycleBin,
     BatteryPercent,
     WindowsKey,
     AltTab,
+    DockKeys,
     Autostart,
     CheckUpdates,
     IdleUpdates,
@@ -58,16 +60,18 @@ pub(crate) struct SliderDrag {
 }
 
 impl Control {
-    pub(crate) const ALL: [Self; 12] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::Back,
         Self::IconSize,
         Self::Magnification,
         Self::MagnifiedSize,
         Self::BottomMargin,
+        Self::EveryMonitor,
         Self::RecycleBin,
         Self::BatteryPercent,
         Self::WindowsKey,
         Self::AltTab,
+        Self::DockKeys,
         Self::Autostart,
         Self::CheckUpdates,
         Self::IdleUpdates,
@@ -80,10 +84,12 @@ impl Control {
             Self::Magnification => "Magnification",
             Self::MagnifiedSize => "Magnified size",
             Self::BottomMargin => "Space below",
+            Self::EveryMonitor => "Dock on every monitor",
             Self::RecycleBin => "Recycle Bin",
             Self::BatteryPercent => "Battery percentage",
             Self::WindowsKey => "Win key opens launchpad",
             Self::AltTab => "Alt+Tab with live pictures",
+            Self::DockKeys => "Win+1 to 9 open dock apps",
             Self::Autostart => "Start at sign-in",
             Self::CheckUpdates => "Check for updates",
             Self::IdleUpdates => "Install updates when idle",
@@ -98,10 +104,12 @@ impl Control {
             Self::BottomMargin => BOTTOM_MARGINS,
             Self::Back
             | Self::Magnification
+            | Self::EveryMonitor
             | Self::RecycleBin
             | Self::BatteryPercent
             | Self::WindowsKey
             | Self::AltTab
+            | Self::DockKeys
             | Self::Autostart
             | Self::CheckUpdates
             | Self::IdleUpdates => return None,
@@ -121,10 +129,12 @@ impl Control {
         match self {
             Self::Back => HEADER,
             Self::Magnification
+            | Self::EveryMonitor
             | Self::RecycleBin
             | Self::BatteryPercent
             | Self::WindowsKey
             | Self::AltTab
+            | Self::DockKeys
             | Self::Autostart
             | Self::CheckUpdates
             | Self::IdleUpdates => TOGGLE_ROW,

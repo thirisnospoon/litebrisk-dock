@@ -8,6 +8,7 @@
 use domain::magnify::Layout;
 use platform::compose::{Canvas, Color, Compositor, Image, Layer, Paint, RectF, Transform};
 use platform::shell::Pixels;
+use platform::taskband::{Marks, ProgressState};
 use platform::text::Text;
 use platform::window::WindowRef;
 
@@ -191,6 +192,9 @@ struct Tile {
     dot: Layer,
     presence: Presence,
     attention: bool,
+    /// Over the icon, in the pixels of its image, so they grow with it.
+    over: Layer,
+    marks: Marks,
 }
 
 /// The items that are not shown as they are in the row.
@@ -325,6 +329,8 @@ impl Scene {
         for item in items {
             let icon = self.compositor.create_layer()?;
             let dot = self.compositor.create_layer()?;
+            let over = self.compositor.create_layer()?;
+            icon.add(&over)?;
             dot.set_image(Some(self.mark(item.attention)))?;
             self.items.add(&icon)?;
             self.items.add(&dot)?;
@@ -334,6 +340,8 @@ impl Scene {
                 dot,
                 presence: item.presence,
                 attention: item.attention,
+                over,
+                marks: Marks::default(),
             };
             if let Some(pixels) = item.icon {
                 self.show_icon(&mut tile, pixels)?;
@@ -353,13 +361,69 @@ impl Scene {
         shown
     }
 
+    /// Shows what programs put on their icons. Returns whether that changed anything.
+    pub(crate) fn set_marks(&mut self, marks: &[Marks]) -> platform::Result<bool> {
+        let mut tiles = std::mem::take(&mut self.tiles);
+        let mut changed = false;
+        let mut drawn = Ok(());
+        for (tile, marks) in tiles.iter_mut().zip(marks) {
+            if tile.marks != *marks {
+                tile.marks = marks.clone();
+                changed = true;
+                drawn = drawn.and(self.draw_marks(tile));
+            }
+        }
+        self.tiles = tiles;
+        drawn.map(|()| changed)
+    }
+
+    /// The badge in the icon's top right corner, the progress along its bottom.
+    fn draw_marks(&self, tile: &Tile) -> platform::Result<()> {
+        tile.over.clear()?;
+        if tile.edge <= 0.0 {
+            return Ok(());
+        }
+        if let Some(progress) = tile.marks.progress {
+            let height = (tile.edge * style::PROGRESS_HEIGHT).round().max(3.0);
+            let width = (tile.edge * style::PROGRESS_WIDTH).round();
+            let x = ((tile.edge - width) / 2.0).round();
+            let y = (tile.edge * style::PROGRESS_BOTTOM).round() - height;
+            let track = rounded(
+                &self.compositor,
+                width,
+                height,
+                height / 2.0,
+                style::PROGRESS_TRACK,
+            )?;
+            self.place(&tile.over, &track, x, y)?;
+            let (color, filled) = match progress.state {
+                ProgressState::Running => (style::PROGRESS_COLOR, progress.percent),
+                // Nothing moves on the dock for as long as a program is busy.
+                ProgressState::Busy => (style::PROGRESS_BUSY_COLOR, 100),
+                ProgressState::Paused => (style::ATTENTION_COLOR, progress.percent),
+                ProgressState::Failed => (style::PROGRESS_FAILED_COLOR, progress.percent),
+            };
+            let length = (width * f32::from(filled) / 100.0).round().max(height);
+            let bar = rounded(&self.compositor, length, height, height / 2.0, color)?;
+            self.place(&tile.over, &bar, x, y)?;
+        }
+        if let Some(badge) = &tile.marks.badge {
+            let size = (tile.edge * style::APP_BADGE).round() as u32;
+            let image = self
+                .compositor
+                .image_from_pixels(&badge.pixels(size)?, size, size)?;
+            self.place(&tile.over, &image, tile.edge - size as f32, 0.0)?;
+        }
+        Ok(())
+    }
+
     fn show_icon(&self, tile: &mut Tile, pixels: &Pixels) -> platform::Result<()> {
         let image = self
             .compositor
             .image_from_pixels(pixels, pixels.width, pixels.height)?;
         tile.icon.set_image(Some(&image))?;
         tile.edge = pixels.width as f32;
-        Ok(())
+        self.draw_marks(tile)
     }
 
     /// Places everything for `layout`, which has a slot for every item but a carried one.

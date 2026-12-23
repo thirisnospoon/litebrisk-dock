@@ -2,6 +2,7 @@
 
 mod app;
 mod draw;
+mod file_labels;
 mod flyout;
 mod geometry;
 mod launchpad;
@@ -11,6 +12,7 @@ mod panel;
 mod previews;
 mod scene;
 mod settings;
+mod sides;
 mod status;
 mod style;
 mod switcher;
@@ -24,10 +26,11 @@ use platform::event_loop::{self, Flow};
 use platform::window::{Options, Window};
 
 use crate::product;
-use app::Dock;
+use app::{Dock, Spot};
 use domain::switching::Command;
 use launchpad::Launchpad;
 pub(crate) use launchpad::{ICONS, run_icons};
+use sides::Sides;
 use switcher::Switcher;
 
 /// The longest wait for a compositor tick; it normally returns within one refresh.
@@ -40,6 +43,7 @@ pub(crate) fn run(beside: bool) -> ExitCode {
     let log = Rc::new(log);
     let mut launchpad = Launchpad::new(Rc::clone(&log));
     let mut switcher = Switcher::new(Rc::clone(&log));
+    let mut sides = Sides::new(Rc::clone(&log));
     let options = Options {
         class: product::DOCK_CLASS,
         title: product::TITLE,
@@ -69,7 +73,8 @@ pub(crate) fn run(beside: bool) -> ExitCode {
             break code;
         }
         drew = window.with(Dock::frame).unwrap_or(false);
-        drew |= run_launchpad(&window, &mut launchpad);
+        drew |= sides.run(&window);
+        drew |= run_launchpad(&window, &sides, &mut launchpad);
         drew |= run_switcher(&window, &mut switcher);
         window.with(Dock::arrive_when_ready);
         if drew {
@@ -78,15 +83,21 @@ pub(crate) fn run(beside: bool) -> ExitCode {
     };
     drop(switcher);
     drop(launchpad);
+    drop(sides);
     drop(window);
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
 
 /// Opens or closes the launchpad when its item was clicked, and makes its frame. Returns
 /// whether it drew.
-fn run_launchpad(window: &Window<Dock>, launchpad: &mut Launchpad) -> bool {
-    if let Some(opening) = window.with(|dock, _| dock.take_launchpad_click()).flatten()
+fn run_launchpad(window: &Window<Dock>, sides: &Sides, launchpad: &mut Launchpad) -> bool {
+    let spot: Option<Spot> = window
+        .with(|dock, _| dock.take_launchpad_click())
+        .flatten()
+        .or_else(|| sides.take_launchpad_click());
+    if let Some(spot) = spot
         && !launchpad.close()
+        && let Some(opening) = window.with(|dock, _| dock.opening(spot))
     {
         launchpad.open(window.as_ref(), opening);
     }
@@ -96,14 +107,15 @@ fn run_launchpad(window: &Window<Dock>, launchpad: &mut Launchpad) -> bool {
     let (drew, requests) = launchpad.frame();
     let open = launchpad.is_open();
     window.with(|dock, window| dock.serve_launchpad(window, open, requests));
+    sides.note_launchpad(open);
     drew
 }
 
 /// Passes Alt+Tab on to the switcher and makes its frame. Returns whether it drew.
 fn run_switcher(window: &Window<Dock>, switcher: &mut Switcher) -> bool {
     let (commands, due, takes_keys) = window
-        .with(|dock, _| {
-            let commands = dock.take_switch_commands();
+        .with(|dock, window| {
+            let commands = dock.take_key_commands(window);
             (commands, dock.take_switch_due(), dock.takes_alt_tab())
         })
         .unwrap_or_default();

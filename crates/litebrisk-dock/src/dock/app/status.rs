@@ -1,7 +1,7 @@
 //! The battery with its power modes, the sound and the network next to the clock (ADR 0009).
 
 use platform::network::Network;
-use platform::power::{self, Battery, PowerMode, PowerWatch};
+use platform::power::{self, Battery, KeepAwake, PowerMode, PowerWatch};
 use platform::signal::Signal;
 use platform::sound::{SourceVolume, Volume};
 use platform::window::WindowRef;
@@ -35,6 +35,8 @@ pub(super) struct Status {
     /// Raised when the sound or the network may have changed; `None` until they are watched.
     signals: Option<(Signal, Signal)>,
     power_watch: Option<PowerWatch>,
+    /// While the user has the PC kept awake.
+    awake: Option<KeepAwake>,
     setting_level: bool,
     /// Set once the one being set is done.
     next_level: Option<(Channel, u8)>,
@@ -129,7 +131,12 @@ impl Dock {
     /// The battery in words, read now: the time left is not kept up to date.
     pub(super) fn describe_battery(&self) -> Option<String> {
         let (battery, _) = self.notifications.status.read_battery()?;
-        Some(status::describe_battery(&battery))
+        let text = status::describe_battery(&battery);
+        Some(if self.notifications.status.awake.is_some() {
+            text + ", kept awake"
+        } else {
+            text
+        })
     }
 
     /// Reads again what a signal was raised for.
@@ -318,6 +325,16 @@ impl Dock {
         self.submit_power_mode(None);
     }
 
+    pub(super) fn keep_awake(&mut self, on: bool) {
+        self.notifications.status.awake = None;
+        if on {
+            match KeepAwake::new() {
+                Ok(awake) => self.notifications.status.awake = Some(awake),
+                Err(error) => self.log.warn(format_args!("{error}")),
+            }
+        }
+    }
+
     pub(super) fn set_power_mode(&self, mode: PowerMode) {
         self.submit_power_mode(Some(mode));
     }
@@ -337,6 +354,7 @@ impl Dock {
         plugged_in: bool,
         set: Option<PowerMode>,
         result: platform::Result<Option<PowerMode>>,
+        brightness: Option<u8>,
     ) {
         let current = match result {
             Ok(mode) => mode,
@@ -367,6 +385,23 @@ impl Dock {
                 ..Row::new(Command::PowerMode(mode), status::mode_name(mode))
             }));
         }
+        if let Some(percent) = brightness {
+            let level = Level {
+                channel: Channel::Screen,
+                percent,
+                muted: false,
+            };
+            rows.push(Row {
+                separated: true,
+                ..Row::level(level, "Brightness")
+            });
+        }
+        let awake = self.notifications.status.awake.is_some();
+        rows.push(Row {
+            checked: awake,
+            separated: true,
+            ..Row::new(Command::KeepAwake(!awake), "Keep awake")
+        });
         rows.push(Row {
             separated: true,
             ..Row::new(Command::Settings(POWER_SETTINGS), "Power settings")

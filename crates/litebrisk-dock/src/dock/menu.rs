@@ -1,12 +1,15 @@
 //! A right-click menu as pure layout: rows of commands under each other. Lengths are in DIPs
 //! from the menu's top-left corner.
 
+use std::path::PathBuf;
+
 use platform::apps::WindowId;
 use platform::compose::RectF;
 use platform::input::KeyboardLayout;
 use platform::power::PowerMode;
 use platform::sound::Source;
 
+use super::file_labels::labels;
 use super::style::OVERFLOW_PADDING;
 
 const ROW: f32 = 30.0;
@@ -42,10 +45,16 @@ pub(crate) enum Command {
     Exit,
     Layout(KeyboardLayout),
     PowerMode(PowerMode),
+    /// Keeps the PC from sleeping, or lets it again.
+    KeepAwake(bool),
     /// Turns the sound off or back on.
     Mute(bool),
     /// Opens the item of this name.
     Open(String),
+    /// Likewise, as administrator; Windows asks the user first.
+    OpenElevated(String),
+    /// Shows a program in its folder.
+    Reveal(String),
     /// Asks Windows to empty the recycle bin.
     EmptyBin,
     /// Opens a page of Windows' settings.
@@ -64,14 +73,15 @@ pub(crate) enum UpdateStep {
     Cancel,
 }
 
-/// Whose volume a level is.
+/// What a level is of: a volume, or the brightness of the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Channel {
     Device,
     Source(Source),
+    Screen,
 }
 
-/// A volume set with a slider in the row.
+/// Something set with a slider in the row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Level {
     pub(crate) channel: Channel,
@@ -137,6 +147,24 @@ pub(crate) fn elsewhere_rows(windows: &[(WindowId, String)]) -> Vec<Row> {
         .take(MAX_WINDOWS)
         .map(|(window, title)| Row::new(Command::Show(*window), shortened(title)));
     std::iter::once(note).chain(rows).collect()
+}
+
+/// The rows for what an app opened last, under a heading.
+pub(crate) fn recent_rows(files: &[PathBuf]) -> Vec<Row> {
+    let mut rows: Vec<Row> = labels(files)
+        .iter()
+        .zip(files)
+        .filter_map(|(label, path)| {
+            Some(Row::new(
+                Command::Open(path.to_str()?.to_owned()),
+                shortened(label),
+            ))
+        })
+        .collect();
+    if !rows.is_empty() {
+        rows.insert(0, Row::note("Recent"));
+    }
+    rows
 }
 
 fn shortened(title: &str) -> String {
@@ -373,6 +401,18 @@ mod tests {
         let rows = elsewhere_rows(&windows);
         assert_eq!(rows.len(), windows.len() + usize::from(!windows.is_empty()));
         assert!(rows.first().is_none_or(|row| row.command.is_none()));
+    }
+
+    #[test]
+    fn recent_files_come_under_a_heading() {
+        assert!(recent_rows(&[]).is_empty());
+        let rows = recent_rows(&[PathBuf::from(r"C:\a\plan.txt")]);
+        let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(labels, ["Recent", "plan.txt"]);
+        assert_eq!(
+            rows[1].command,
+            Some(Command::Open(r"C:\a\plan.txt".into()))
+        );
     }
 
     #[test]

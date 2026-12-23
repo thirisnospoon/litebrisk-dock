@@ -20,6 +20,10 @@ pub(super) enum CellId {
     App(String),
     /// By its first program: folders have no id, and may have the same name.
     Folder(String),
+    /// By its path.
+    File(String),
+    /// A page of Windows' settings, by its address.
+    Page(&'static str),
     /// The room left at the end of a page, by its place on the board.
     Blank(usize),
 }
@@ -113,7 +117,7 @@ impl Kit {
         let mut icons = Vec::with_capacity(cell.icons.len());
         match cell.id {
             CellId::Blank(_) => {}
-            CellId::App(_) => {
+            CellId::App(_) | CellId::File(_) | CellId::Page(_) => {
                 for key in &cell.icons {
                     let child = put(left, top)?;
                     child.set_image(Some(self.icons.image(key).unwrap_or(&self.placeholder)))?;

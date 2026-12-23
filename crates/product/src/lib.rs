@@ -30,6 +30,8 @@ pub const VERSION: &str = "DisplayVersion";
 pub const PREVIOUS_VERSION: &str = "PreviousVersion";
 /// Window classes, one per kind of window.
 pub const DOCK_CLASS: &str = "LitebriskDock";
+/// The docks on the other monitors, which nothing looks for from outside.
+pub const SIDE_CLASS: &str = "LitebriskDockSide";
 pub const LAUNCHPAD_CLASS: &str = "LitebriskDockPrograms";
 pub const SWITCHER_CLASS: &str = "LitebriskDockSwitcher";
 pub const SESSION_CLASS: &str = "LitebriskDockSession";

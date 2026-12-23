@@ -115,12 +115,13 @@ impl Dock {
     pub(super) fn update_timer_due(&mut self, window: WindowRef) {
         window.set_timer(UPDATE_TIMER, CHECK_EVERY);
         if let Stage::Changing(release) = &self.updates.stage {
+            let release = release.clone();
             // Still here: the new dock did not take over, and the supervisor went back.
             self.log
                 .error(format_args!("{} did not start", release.version));
             self.settings.skip_update = Some(release.version.to_string());
             self.save_settings();
-            let failed = Stage::Failed(release.clone(), "The new version did not start".into());
+            let failed = Stage::Failed(release, "The new version did not start".into());
             self.set_update(window, failed);
         } else if self.settings.check_updates && self.updates.work.is_none() {
             self.updates.start(window.waker(), |reply, cancel| {

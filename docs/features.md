@@ -7,7 +7,8 @@ This page lists what works today.
   are not imported, since Windows keeps those pins in an undocumented format; they appear
   while they run and can be kept from there.
 - Apps with open windows have a dot under their icon. Open apps that are not pinned
-  appear at the end, and keep their place while other apps open and close.
+  appear at the end, or where you last dragged them, and keep their place while other apps
+  open and close.
 - Click launches an app, or brings its window to the front. Clicking the app in front
   minimizes its window; with several windows, each click brings the next one.
 - Point at an app for its name; rest there, and its open windows show with live pictures.
@@ -15,11 +16,24 @@ This page lists what works today.
 - An app that wants attention hops once, and an orange bar replaces its dot until you go to
   it.
 - Drag an icon to change its place, or up off the dock to remove it.
-- Right click on an app lists its windows, closes them, and offers Keep in dock or Remove
-  from dock; Exit closes the dock.
+- Right click on an app lists its windows and the files it opened last, closes the windows, and
+  offers New window, Run as administrator, Show in folder, and Keep in dock or Remove from dock;
+  Exit closes the dock. Recent files need "Show recently opened items" to be on in Windows'
+  settings.
+- Middle click on an app opens another window of it.
+- Drop files on an app to open them with it.
+- Badges and progress that programs put on their taskbar button show on their icon.
+- Every monitor has a dock with the same apps. The notification area is on the main one. Dock
+  settings has a switch for it.
+- A click in the bottom right corner of the screen shows the desktop, and a second one brings
+  the windows back.
+- Win+1 to 9 open the apps by their place in the dock, with Shift another window, and Win+T moves
+  over the dock with the arrows, once turned on in Dock settings.
 - The first icon opens the launchpad: every installed program on the whole screen, in an
   order of its own. Start typing to search. Drag icons to arrange them, one onto another to
-  make a folder. Parts of Windows, settings and installers start in a folder named Tools;
+  make a folder. The search also finds your files by name and pages of Windows' settings, and
+  works out sums such as `12*(3+4)`: Enter copies the answer. The button at the bottom right locks
+  the PC, puts it to sleep, restarts it or shuts it down. Parts of Windows, settings and installers start in a folder named Tools;
   right click a program to move it there or out of it, or to hide it: the search still finds a
   hidden one. A page can be left partly empty, and a program dragged past the last page starts
   a new one. Esc, or a click between the icons,
@@ -41,7 +55,7 @@ This page lists what works today.
   programs, the keyboard layout, the network and the sound, the battery, and the clock, which
   opens notifications and the calendar. Click the network for the list of networks, the sound
   for the volume of the PC and of each program, or turn the wheel over it. Click the
-  battery to switch the power mode, and the sliders for Windows' quick settings. As on the taskbar, tray icons start hidden under the arrow; drag one next to
+  battery to switch the power mode, set the brightness of the PC's own screen or keep the PC awake, and the sliders for Windows' quick settings. As on the taskbar, tray icons start hidden under the arrow; drag one next to
   the clock to keep it shown, or back under the arrow to hide it. Windows keeps every icon
   as well, so nothing is lost when the dock exits.
 - Updates, once "Check for updates" is turned on in Dock settings: a sign next to the clock
