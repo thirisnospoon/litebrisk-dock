@@ -5,6 +5,8 @@ All notable changes are listed here. The project follows
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-23
+
 - The Windows key opens and closes the launchpad while the dock runs. Shortcuts such as Win+E
   work as before, and Ctrl+Esc opens the Start menu. "Win key opens launchpad" in Dock
   settings turns this off.
@@ -28,8 +30,8 @@ All notable changes are listed here. The project follows
   pinned program that runs on another desktop has a faint dot, and its menu goes to its windows
   there.
 - The keyboard layout is shown in lighter letters.
-- The battery shows the charge in percent next to a smaller sign (Dock settings has a switch for it), and the notification area
-  keeps its shape when a sign changes.
+- The battery shows the charge in percent next to a smaller sign (Dock settings has a switch for
+  it), and the notification area keeps its shape when a sign changes.
 - Updates: the dock can look for a newer version once a day and show a sign next to the clock.
   A click downloads and installs it, and the new dock takes over from the old one without the
   taskbar coming back. It can also install by itself while nobody uses the PC. Both are off
