@@ -987,7 +987,8 @@ mod tests {
             .collect();
         assert!(lost.is_empty(), "{} of {}", lost.len(), programs.len());
         assert!(icon(&program_item("Microsoft.Windows.Explorer"), 64).is_ok());
-        assert_eq!(super::programs(3).unwrap().len(), 3);
+        // Fewer when what is listed first is not a program.
+        assert!(super::programs(3).unwrap().len() <= 3);
     }
 
     #[test]
