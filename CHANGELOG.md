@@ -5,6 +5,17 @@ All notable changes are listed here. The project follows
 
 ## Unreleased
 
+- The menu of an app shows what the app itself offers on the taskbar, such as a private window or
+  a new chat.
+- "Exit" is no longer in the menus of apps, where it ended the dock. "Exit Litebrisk Dock" is in
+  the menu of the launchpad's icon.
+- Win+Space can show the keyboard layouts in a panel of the dock's own. "Languages on Win+Space"
+  in Dock settings turns it on; it is off by default.
+- Fixed: the dock could stay over a film that a browser or a player made full screen in the window
+  it had, or come back on a click on the player's controls.
+- Fixed: letting go of the Windows key after a shortcut such as Win+P or Win+Space opened the
+  launchpad.
+
 ## 0.2.0 - 2026-12-23
 
 - The Windows key opens and closes the launchpad while the dock runs. Shortcuts such as Win+E

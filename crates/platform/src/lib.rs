@@ -34,6 +34,7 @@ pub mod hash;
 pub mod http;
 pub mod input;
 pub mod install;
+pub mod jump_list;
 pub mod monitor;
 pub mod network;
 pub mod power;

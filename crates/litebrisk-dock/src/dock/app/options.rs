@@ -62,6 +62,7 @@ impl Dock {
             Control::WindowsKey => u32::from(self.settings.windows_key),
             Control::AltTab => u32::from(self.settings.alt_tab),
             Control::DockKeys => u32::from(self.settings.dock_keys),
+            Control::LayoutPanel => u32::from(self.settings.layout_panel),
             Control::Autostart => u32::from(self.autostart.on == Some(true)),
             Control::CheckUpdates => u32::from(self.settings.check_updates),
             Control::IdleUpdates => u32::from(self.settings.idle_updates),
@@ -248,6 +249,7 @@ impl Dock {
             | Control::WindowsKey
             | Control::AltTab
             | Control::DockKeys
+            | Control::LayoutPanel
             | Control::Autostart
             | Control::CheckUpdates
             | Control::IdleUpdates => {}

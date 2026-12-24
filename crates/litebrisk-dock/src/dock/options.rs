@@ -38,6 +38,7 @@ pub(crate) enum Control {
     WindowsKey,
     AltTab,
     DockKeys,
+    LayoutPanel,
     Autostart,
     CheckUpdates,
     IdleUpdates,
@@ -60,7 +61,7 @@ pub(crate) struct SliderDrag {
 }
 
 impl Control {
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::Back,
         Self::IconSize,
         Self::Magnification,
@@ -72,6 +73,7 @@ impl Control {
         Self::WindowsKey,
         Self::AltTab,
         Self::DockKeys,
+        Self::LayoutPanel,
         Self::Autostart,
         Self::CheckUpdates,
         Self::IdleUpdates,
@@ -90,6 +92,7 @@ impl Control {
             Self::WindowsKey => "Win key opens launchpad",
             Self::AltTab => "Alt+Tab with live pictures",
             Self::DockKeys => "Win+1 to 9 open dock apps",
+            Self::LayoutPanel => "Languages on Win+Space",
             Self::Autostart => "Start at sign-in",
             Self::CheckUpdates => "Check for updates",
             Self::IdleUpdates => "Install updates when idle",
@@ -110,6 +113,7 @@ impl Control {
             | Self::WindowsKey
             | Self::AltTab
             | Self::DockKeys
+            | Self::LayoutPanel
             | Self::Autostart
             | Self::CheckUpdates
             | Self::IdleUpdates => return None,
@@ -135,6 +139,7 @@ impl Control {
             | Self::WindowsKey
             | Self::AltTab
             | Self::DockKeys
+            | Self::LayoutPanel
             | Self::Autostart
             | Self::CheckUpdates
             | Self::IdleUpdates => TOGGLE_ROW,

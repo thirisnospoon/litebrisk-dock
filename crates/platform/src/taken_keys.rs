@@ -1,5 +1,6 @@
-//! Hears Alt+Tab (ADR 0013), Win+1 to 9 and Win+T (ADR 0016) before Windows does. The one place
-//! that is called for every key; nothing about a key leaves it but [`Taken`].
+//! Hears Alt+Tab (ADR 0013), Win+1 to 9 and Win+T (ADR 0016) and Win+Space (ADR 0019) before
+//! Windows does. The one place that is called for every key; nothing about a key leaves it but
+//! [`Taken`].
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -18,8 +19,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VIRTUAL_KEY, VK_0, VK_1, VK_9, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT,
-    VK_LMENU, VK_LWIN, VK_MENU, VK_Q, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RWIN, VK_SHIFT, VK_T,
-    VK_TAB, VK_UP,
+    VK_LMENU, VK_LWIN, VK_MENU, VK_Q, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RWIN, VK_SHIFT, VK_SPACE,
+    VK_T, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_UP, MSG,
@@ -42,6 +43,8 @@ pub struct Wanted {
     pub switching: bool,
     /// Win+1 to 9 and Win+T.
     pub shortcuts: bool,
+    /// Win+Space.
+    pub layouts: bool,
 }
 
 /// What was pressed.
@@ -75,7 +78,8 @@ impl TakenKeys {
         let shared = Arc::new(Shared::default());
         let listener = Listener {
             switching: wanted.switching.then(Switching::default),
-            shortcuts: wanted.shortcuts.then(Shortcuts::default),
+            shortcuts: (wanted.shortcuts || wanted.layouts)
+                .then(|| Shortcuts::new(wanted.shortcuts, wanted.layouts)),
             sender,
             waker: window.waker(),
             shared: Arc::clone(&shared),
@@ -265,9 +269,10 @@ fn shortcut_stroke(event: &KBDLLHOOKSTRUCT) -> Option<shortcuts::Stroke> {
     let key = match event.vkCode as u16 {
         code if DIGITS.contains(&code) => shortcuts::Key::Digit((code - VK_0.0) as u8),
         code if code == VK_T.0 => shortcuts::Key::T,
+        code if code == VK_SPACE.0 => shortcuts::Key::Space,
         _ => return None,
     };
-    let windows = [VK_LWIN, VK_RWIN].into_iter().any(is_held);
+    let windows = windows_held();
     Some(shortcuts::Stroke {
         key,
         down: !event.flags.contains(LLKHF_UP),
@@ -301,6 +306,12 @@ fn stroke(event: &KBDLLHOOKSTRUCT) -> Stroke {
     }
 }
 
+/// Whether a Windows key is held.
+#[must_use]
+pub fn windows_held() -> bool {
+    [VK_LWIN, VK_RWIN].into_iter().any(is_held)
+}
+
 /// Whether Alt is held, for a release that may not have been heard.
 #[must_use]
 pub fn alt_held() -> bool {
@@ -326,12 +337,13 @@ mod tests {
     }
 
     #[test]
-    fn only_digits_and_t_are_in_shortcuts() {
+    fn only_digits_t_and_space_are_in_shortcuts() {
         for code in 0..=0xFF {
             let key = shortcut_stroke(&event(VIRTUAL_KEY(code), LLKHF_UP)).map(|s| s.key);
             let expected = match code {
                 0x31..=0x39 => Some(shortcuts::Key::Digit((code - 0x30) as u8)),
                 0x54 => Some(shortcuts::Key::T),
+                0x20 => Some(shortcuts::Key::Space),
                 _ => None,
             };
             assert_eq!(key, expected);

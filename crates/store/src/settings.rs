@@ -94,6 +94,9 @@ pub struct Settings {
     pub alt_tab: bool,
     /// Whether Win+1 to 9 and Win+T are for the dock instead of the hidden taskbar.
     pub dock_keys: bool,
+    /// Whether the dock shows its own panel of keyboard layouts for Win+Space instead of
+    /// Windows'.
+    pub layout_panel: bool,
     /// Whether the dock looks for a newer version once a day.
     pub check_updates: bool,
     /// Whether it installs one by itself while nobody uses the PC.
@@ -149,6 +152,7 @@ impl Default for Settings {
             windows_key: true,
             alt_tab: false,
             dock_keys: false,
+            layout_panel: false,
             check_updates: false,
             idle_updates: false,
             skip_update: None,
@@ -340,6 +344,7 @@ mod tests {
             windows_key: false,
             alt_tab: true,
             dock_keys: true,
+            layout_panel: true,
             check_updates: true,
             idle_updates: true,
             skip_update: Some("0.2.0".into()),

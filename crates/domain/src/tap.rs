@@ -15,8 +15,9 @@ impl Tap {
         self.alone = !combined;
     }
 
-    /// Another key went down.
-    pub fn other_down(&mut self) {
+    /// Another key was used. Its release counts too: Windows keeps the press of its own
+    /// shortcuts, as Win+P, from other programs and lets the release through.
+    pub fn other_used(&mut self) {
         self.alone = false;
     }
 
@@ -51,7 +52,7 @@ mod tests {
     fn a_combination_is_not_a_tap() {
         let mut tap = Tap::default();
         tap.down(false);
-        tap.other_down();
+        tap.other_used();
         assert!(!tap.up());
         tap.down(true);
         assert!(!tap.up());
@@ -61,7 +62,7 @@ mod tests {
     fn a_lost_release_does_not_spoil_the_next_tap() {
         let mut tap = Tap::default();
         tap.down(false);
-        tap.other_down();
+        tap.other_used();
         tap.down(false);
         assert!(tap.up());
     }

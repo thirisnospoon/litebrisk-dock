@@ -1,23 +1,26 @@
 //! The dock's part in its own Alt+Tab (ADR 0013): when the keys are taken, and which windows
-//! there are.
+//! there are. The part in Win+Space (ADR 0019) is the same.
 
 use domain::switching::Command;
 use platform::apps::{self, WindowId};
+use platform::input::{self, KeyboardLayout};
 use platform::taken_keys::{Taken, TakenKeys, Wanted};
 use platform::window::WindowRef;
 
 use super::Dock;
+use crate::dock::layouts::Choice;
 use crate::dock::switcher::{Candidate, OPEN_AFTER, Opening};
 
 pub(super) const SWITCH_TIMER: usize = 10;
 
 impl Dock {
-    /// Takes Alt+Tab, and Win+1 to 9 and Win+T, while their settings are on and no program
-    /// fills the screen.
+    /// Takes Alt+Tab, Win+1 to 9 and Win+T, and Win+Space, while their settings are on and no
+    /// program fills the screen.
     pub(super) fn watch_switching(&mut self, window: WindowRef) {
         let wanted = Wanted {
             switching: self.settings.alt_tab,
             shortcuts: self.settings.dock_keys,
+            layouts: self.settings.layout_panel && self.has_layouts(),
         };
         if self.covered || self.is_side() || wanted == Wanted::default() {
             self.taken_keys = None;
@@ -119,6 +122,45 @@ impl Dock {
         if let Some(front) = apps::foreground() {
             self.recent.raise(front);
         }
+    }
+
+    pub(super) fn turn_layout(&mut self, forward: bool) {
+        self.layout_turns.push(forward);
+    }
+
+    /// The turns to another layout asked for since the last call; `true` for the next one.
+    pub(crate) fn take_layout_turns(&mut self) -> Vec<bool> {
+        std::mem::take(&mut self.layout_turns)
+    }
+
+    /// Which layouts can be turned to now.
+    pub(crate) fn layout_choice(&self) -> Option<Choice> {
+        let (monitor, _) = self.place()?;
+        let layouts = input::installed()
+            .inspect_err(|error| self.log.warn(format_args!("{error}")))
+            .ok()?;
+        Some(Choice {
+            monitor,
+            layouts,
+            current: input::current(),
+        })
+    }
+
+    /// Has the window in front type with `layout`.
+    pub(crate) fn use_layout(&mut self, window: WindowRef, layout: KeyboardLayout) {
+        if input::switch_in_front(layout) {
+            self.check_language_soon(window);
+        } else {
+            self.log
+                .warn(format_args!("no window in front to switch the layout of"));
+        }
+    }
+
+    pub(super) fn toggle_layout_panel(&mut self, window: WindowRef) {
+        self.settings.layout_panel = !self.settings.layout_panel;
+        self.save_settings();
+        self.watch_switching(window);
+        self.show_panel();
     }
 
     pub(super) fn toggle_dock_keys(&mut self, window: WindowRef) {

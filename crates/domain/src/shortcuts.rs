@@ -1,4 +1,5 @@
-//! Which keys reach the dock with the Windows key held: 1 to 9, and T (ADR 0016).
+//! Which keys reach the dock with the Windows key held: 1 to 9 and T (ADR 0016), and the space
+//! bar (ADR 0019).
 
 /// What a shortcut asks of the dock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7,6 +8,8 @@ pub enum Shortcut {
     App { place: usize, another: bool },
     /// Gives the dock the keyboard, or moves on to the next icon.
     Focus,
+    /// Turns to the next keyboard layout, or the one before.
+    Layout { forward: bool },
 }
 
 /// The keys that mean something here.
@@ -15,6 +18,7 @@ pub enum Key {
     /// 1 to 9.
     Digit(u8),
     T,
+    Space,
 }
 
 /// A key going down or up, and what was held then.
@@ -36,13 +40,26 @@ pub struct Answer {
     pub taken: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Shortcuts {
+    /// 1 to 9 and T are for the dock.
+    apps: bool,
+    /// The space bar is.
+    layouts: bool,
     /// Keys whose going down was taken: they repeat, and their going up is taken too.
     held: Vec<Key>,
 }
 
 impl Shortcuts {
+    #[must_use]
+    pub fn new(apps: bool, layouts: bool) -> Self {
+        Self {
+            apps,
+            layouts,
+            held: Vec::new(),
+        }
+    }
+
     /// `ready` when the dock answers; the keys go to Windows when it does not.
     pub fn stroke(&mut self, stroke: Stroke, ready: bool) -> Answer {
         let held = self.held.iter().position(|&held| held == stroke.key);
@@ -67,6 +84,11 @@ impl Shortcuts {
         }
         let shortcut = match stroke.key {
             _ if !ready => return Answer::default(),
+            Key::Space if self.layouts => Shortcut::Layout {
+                forward: !stroke.shift,
+            },
+            Key::Space => return Answer::default(),
+            _ if !self.apps => return Answer::default(),
             Key::Digit(digit @ 1..=9) => Shortcut::App {
                 place: usize::from(digit - 1),
                 another: stroke.shift,
@@ -107,7 +129,7 @@ mod tests {
 
     #[test]
     fn a_held_digit_opens_once_and_is_never_seen_by_programs() {
-        let mut keys = Shortcuts::default();
+        let mut keys = Shortcuts::new(true, true);
         let first = keys.stroke(down(Key::Digit(3)), true);
         let app = Shortcut::App {
             place: 2,
@@ -131,15 +153,40 @@ mod tests {
             another: true,
         };
         assert_eq!(
-            Shortcuts::default().stroke(stroke, true).shortcut,
+            Shortcuts::new(true, true).stroke(stroke, true).shortcut,
             Some(app)
         );
     }
 
     #[test]
-    fn typing_and_other_combinations_pass() {
-        let mut keys = Shortcuts::default();
+    fn space_turns_to_the_next_layout_and_with_shift_back() {
+        let mut keys = Shortcuts::new(false, true);
+        for shift in [false, true] {
+            let stroke = Stroke {
+                shift,
+                ..down(Key::Space)
+            };
+            let answer = keys.stroke(stroke, true);
+            let turn = Shortcut::Layout { forward: !shift };
+            assert_eq!((answer.shortcut, answer.taken), (Some(turn), true));
+            assert!(keys.stroke(up(Key::Space), true).taken);
+        }
+    }
+
+    #[test]
+    fn what_is_not_for_the_dock_passes() {
+        let mut layouts = Shortcuts::new(false, true);
         for key in [Key::Digit(1), Key::T] {
+            assert_eq!(layouts.stroke(down(key), true), Answer::default());
+        }
+        let mut apps = Shortcuts::new(true, false);
+        assert_eq!(apps.stroke(down(Key::Space), true), Answer::default());
+    }
+
+    #[test]
+    fn typing_and_other_combinations_pass() {
+        let mut keys = Shortcuts::new(true, true);
+        for key in [Key::Digit(1), Key::T, Key::Space] {
             let plain = Stroke {
                 windows: false,
                 ..down(key)

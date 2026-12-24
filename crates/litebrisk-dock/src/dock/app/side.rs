@@ -76,6 +76,7 @@ impl Dock {
             self.wait_for_shell(window);
         }
         self.watch_windows(window);
+        self.look_for_cover(window);
         self.accept_files(window);
         self.request_titles();
         self.log

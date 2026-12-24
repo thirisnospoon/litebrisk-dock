@@ -19,7 +19,7 @@ use platform::{PointPx, RectPx};
 use super::Dock;
 use super::status::Status;
 use crate::dock::flyout::PanelWatch;
-use crate::dock::menu::{Command, Row};
+use crate::dock::menu::{self, Command, Row};
 use crate::dock::options::{self, Control, SliderDrag};
 use crate::dock::panel::{self, Entry, Grid, Part, Slot, Widths};
 use crate::dock::scene::{
@@ -281,7 +281,7 @@ impl Notifications {
 
     /// The Windows key being held now is part of a combination.
     pub(super) fn windows_key_combined(&mut self) {
-        self.windows_key.other_down();
+        self.windows_key.other_used();
     }
 
     /// The icon at a slot or a cell.
@@ -902,6 +902,7 @@ impl Dock {
                 | Control::WindowsKey
                 | Control::AltTab
                 | Control::DockKeys
+                | Control::LayoutPanel
                 | Control::CheckUpdates
                 | Control::IdleUpdates
                 | Control::Autostart),
@@ -1243,6 +1244,9 @@ impl Dock {
             (Hit::Option(Control::DockKeys), Button::Left, true) => {
                 return self.toggle_dock_keys(window);
             }
+            (Hit::Option(Control::LayoutPanel), Button::Left, true) => {
+                return self.toggle_layout_panel(window);
+            }
             (Hit::Corner, Button::Left, true) => return self.submit(Job::ShowDesktop),
             (Hit::Corner, Button::Right, true) => return self.area_menu(window, point),
             (Hit::Option(Control::CheckUpdates), Button::Left, true) => {
@@ -1508,6 +1512,10 @@ impl Dock {
         window.kill_timer(LANGUAGE_TIMER);
         self.notifications.checking_language = false;
         let others = self.read_layouts(window);
+        if others {
+            // Win+Space is taken only with something to turn to.
+            self.watch_switching(window);
+        }
         let current = input::current();
         if others || current != self.notifications.language {
             self.notifications.language = current;
@@ -1549,14 +1557,14 @@ impl Dock {
                     input::send_no_key();
                 }
             }
-            KeyUse::OtherDown => tap.other_down(),
+            KeyUse::OtherDown | KeyUse::OtherUp => tap.other_used(),
             KeyUse::WindowsUp => {
-                if tap.up() && !self.is_carrying() {
+                // Let go before the other key of a shortcut whose press was not heard.
+                if tap.up() && !input::other_held() && !self.is_carrying() {
                     input::send_no_key();
                     self.click_launchpad();
                 }
             }
-            KeyUse::OtherUp => {}
         }
     }
 
@@ -1590,9 +1598,14 @@ impl Dock {
             Ok(installed) => installed,
             Err(error) => return self.log.warn(format_args!("{error}")),
         };
-        if let Some(next) = input::next(&installed, self.notifications.language) {
+        if let Some(next) = input::next(&installed, self.notifications.language, true) {
             self.switch_language(window, target, next);
         }
+    }
+
+    /// Whether there is more than one layout.
+    pub(super) fn has_layouts(&self) -> bool {
+        self.notifications.layouts.len() > 1
     }
 
     pub(super) fn switch_language(
@@ -1654,7 +1667,7 @@ impl Dock {
 
     /// The dock's menu, over the notification area.
     pub(super) fn area_menu(&mut self, window: WindowRef, at: PointPx) {
-        let rows = vec![Row::new(Command::Exit, "Exit")];
+        let rows = vec![menu::exit_row()];
         self.open_menu(window, rows, at.x as f32, self.geometry.panel_top);
     }
 

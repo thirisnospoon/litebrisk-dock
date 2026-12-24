@@ -45,6 +45,9 @@ impl Dock {
     pub(super) fn run_shortcut(&mut self, window: WindowRef, shortcut: Shortcut) {
         // The Windows key was not pressed alone.
         self.notifications.windows_key_combined();
+        if let Shortcut::Layout { forward } = shortcut {
+            return self.turn_layout(forward);
+        }
         if self.covered || self.is_carrying() || self.is_dragging() {
             return;
         }
@@ -65,6 +68,8 @@ impl Dock {
                 Some(stop) => self.move_keys(window, self.next_stop(stop, true)),
                 None => self.enter_keys(window),
             },
+            // Answered above, whatever else goes on.
+            Shortcut::Layout { .. } => {}
         }
     }
 

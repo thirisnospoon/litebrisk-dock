@@ -8,7 +8,7 @@ use domain::clock::FrameClock;
 use domain::spring::Spring;
 use domain::switching::Command;
 use platform::apps::{self, WindowId};
-use platform::compose::{Color, Compositor, Layer, Paint, RectF, Transform};
+use platform::compose::{Compositor, Layer, RectF, Transform};
 use platform::monitor::Monitor;
 use platform::shell::Pixels;
 use platform::taken_keys;
@@ -20,7 +20,7 @@ use store::Log;
 
 use super::layout::{self, Layout};
 use super::{Candidate, Opening, turn_to};
-use crate::dock::draw::{draw_background, rounded};
+use crate::dock::draw::{Frame, LARGE_FILL, draw_background, rounded};
 use crate::dock::style;
 
 const OPEN_SETTLE: Duration = Duration::from_millis(150);
@@ -30,17 +30,10 @@ const GROW_SETTLE: Duration = Duration::from_millis(220);
 const SLIDE_SETTLE: Duration = Duration::from_millis(180);
 /// How much smaller the panel is when it begins to open.
 const OPEN_SCALE: f32 = 0.04;
-/// Large, and over text as often as not, so less of it shows through than through a menu.
-const PANEL_FILL: (Color, Color) = (
-    Color::rgba(46, 46, 52, 0.985),
-    Color::rgba(34, 34, 40, 0.99),
-);
 const RADIUS: f32 = 14.0;
 const FRAME_RADIUS: f32 = 10.0;
 /// Between the frames of two neighbours.
 const FRAME_GAP: f32 = 2.0;
-const FRAME_FILL: Color = Color::rgba(255, 255, 255, 0.16);
-const FRAME_LINE: Color = Color::rgba(255, 255, 255, 0.30);
 const PICTURE_RADIUS: f32 = 6.0;
 /// A minimized window's icon in place of its picture.
 const LARGE_ICON: f32 = 48.0;
@@ -152,7 +145,7 @@ impl View {
             log,
         };
         view.compositor.root().add(&view.panel)?;
-        for layer in [&view.back, &view.frame.layer, &view.icons, &view.title] {
+        for layer in [&view.back, view.frame.layer(), &view.icons, &view.title] {
             view.panel.add(layer)?;
         }
         view.arrange()?;
@@ -332,7 +325,7 @@ impl View {
             width,
             height,
             RADIUS * self.scale,
-            PANEL_FILL,
+            LARGE_FILL,
         )?))?;
         if let Some(card) = self.layout.cards.first() {
             let tall = (card.rect.bottom - card.rect.top - 2.0 * FRAME_GAP) * self.scale;
@@ -660,83 +653,5 @@ fn between(from: &RectF, to: &RectF, part: f32) -> RectF {
         top: mix(from.top, to.top),
         right: mix(from.right, to.right),
         bottom: mix(from.bottom, to.bottom),
-    }
-}
-
-/// The rounded frame around the selected picture. Its ends keep their shape while its width
-/// follows the picture's.
-struct Frame {
-    layer: Layer,
-    parts: [Layer; 3],
-    /// The width of the image, and of each end in it, in pixels.
-    width: f32,
-    cap: f32,
-}
-
-impl Frame {
-    fn new(compositor: &Compositor) -> platform::Result<Self> {
-        let layer = compositor.create_layer()?;
-        let parts = [
-            compositor.create_layer()?,
-            compositor.create_layer()?,
-            compositor.create_layer()?,
-        ];
-        for part in &parts {
-            part.set_hard_edges()?;
-            layer.add(part)?;
-        }
-        Ok(Self {
-            layer,
-            parts,
-            width: 0.0,
-            cap: 0.0,
-        })
-    }
-
-    fn draw(&mut self, compositor: &Compositor, height: f32, radius: f32) -> platform::Result<()> {
-        let cap = radius.ceil() + 1.0;
-        let width = 2.0 * cap + 1.0;
-        let height = height.round();
-        let line = RectF {
-            left: 0.5,
-            top: 0.5,
-            right: width - 0.5,
-            bottom: height - 0.5,
-        };
-        let mut drawn = Ok(());
-        let image = compositor.create_image(width as u32, height as u32, |canvas| {
-            drawn = canvas
-                .fill_round_rect(line, radius, Paint::Solid(FRAME_FILL))
-                .and_then(|()| {
-                    canvas.stroke_round_rect(line, radius, 1.0, Paint::Solid(FRAME_LINE))
-                });
-        })?;
-        drawn?;
-        let clips = [(0.0, cap), (cap, cap + 1.0), (cap + 1.0, width)];
-        for (part, (left, right)) in self.parts.iter().zip(clips) {
-            part.set_image(Some(&image))?;
-            part.set_clip(Some(RectF {
-                left,
-                top: 0.0,
-                right,
-                bottom: height,
-            }))?;
-        }
-        (self.width, self.cap) = (width, cap);
-        Ok(())
-    }
-
-    fn place(&self, left: f32, right: f32, top: f32) -> platform::Result<()> {
-        let middle = (right - left - 2.0 * self.cap).max(0.0);
-        let [start, stretch, end] = &self.parts;
-        start.set_transform(Transform::translate(left, top))?;
-        // The image column at `cap` lands at `left + cap` and spans `middle` pixels.
-        stretch.set_transform(Transform {
-            scale_x: middle,
-            scale_y: 1.0,
-            x: left + self.cap - self.cap * middle,
-            y: top,
-        })?;
-        end.set_transform(Transform::translate(right - self.width, top))
     }
 }

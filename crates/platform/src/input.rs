@@ -10,6 +10,7 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Globalization::{
     GetLocaleInfoEx, LCIDToLocaleName, LOCALE_SISO639LANGNAME, LOCALE_SLOCALIZEDDISPLAYNAME,
+    LOCALE_SNATIVELANGUAGENAME,
 };
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -67,6 +68,12 @@ impl KeyboardLayout {
     pub fn short_name(self) -> Option<String> {
         self.locale_info(LOCALE_SISO639LANGNAME)
             .map(|name| name.to_uppercase())
+    }
+
+    /// The language's own name for itself: "English", "русский".
+    #[must_use]
+    pub fn native_name(self) -> Option<String> {
+        self.locale_info(LOCALE_SNATIVELANGUAGENAME)
     }
 
     /// The language and region in the user's language: "English (United States)".
@@ -127,13 +134,18 @@ pub fn installed() -> Result<Vec<KeyboardLayout>> {
         .collect())
 }
 
-/// The layout after `current` in `installed`, wrapping around.
+/// The layout after `current` in `installed`, or before it, around the ends.
 #[must_use]
-pub fn next(installed: &[KeyboardLayout], current: KeyboardLayout) -> Option<KeyboardLayout> {
+pub fn next(
+    installed: &[KeyboardLayout],
+    current: KeyboardLayout,
+    forward: bool,
+) -> Option<KeyboardLayout> {
+    let count = installed.len();
     let at = installed.iter().position(|&l| l == current).unwrap_or(0);
+    let step = if forward { 1 } else { count.checked_sub(1)? };
     installed
-        .get(at + 1)
-        .or_else(|| installed.first())
+        .get((at + step).checked_rem(count)?)
         .copied()
         .filter(|&layout| layout != current)
 }
@@ -141,7 +153,17 @@ pub fn next(installed: &[KeyboardLayout], current: KeyboardLayout) -> Option<Key
 /// Asks `window` to type with `layout`, as Windows' own switcher does. Returns whether the
 /// request was sent; the window may still refuse it.
 pub fn switch(window: WindowId, layout: KeyboardLayout) -> bool {
-    let hwnd: HWND = window.hwnd();
+    ask_for(window.hwnd(), layout)
+}
+
+/// As [`switch`], for the window in front, which may be one of this process.
+pub fn switch_in_front(layout: KeyboardLayout) -> bool {
+    // SAFETY: no arguments.
+    let front = unsafe { GetForegroundWindow() };
+    !front.is_invalid() && ask_for(front, layout)
+}
+
+fn ask_for(hwnd: HWND, layout: KeyboardLayout) -> bool {
     // SAFETY: plain values; a window that is gone makes the call fail.
     unsafe {
         PostMessageW(
@@ -254,6 +276,16 @@ pub fn modifier_held() -> bool {
     })
 }
 
+/// Whether a key or a mouse button other than the Windows keys is held.
+#[must_use]
+pub fn other_held() -> bool {
+    (1..u16::from(u8::MAX))
+        .map(VIRTUAL_KEY)
+        .filter(|key| ![VK_LWIN, VK_RWIN, NO_KEY].contains(key))
+        // SAFETY: a plain value. The sign bit says that the key is down.
+        .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 })
+}
+
 /// Sends a key that means nothing (ADR 0010). While a Windows key is held it makes a
 /// combination of it, so letting go does not open the Start menu; and having sent input,
 /// this process may take the focus. Returns whether it was sent.
@@ -313,10 +345,13 @@ mod tests {
     #[test]
     fn next_wraps_around_and_skips_itself() {
         let (a, b, c) = (KeyboardLayout(1), KeyboardLayout(2), KeyboardLayout(3));
-        assert_eq!(next(&[a, b, c], a), Some(b));
-        assert_eq!(next(&[a, b, c], c), Some(a));
-        assert_eq!(next(&[a], a), None);
+        assert_eq!(next(&[a, b, c], a, true), Some(b));
+        assert_eq!(next(&[a, b, c], c, true), Some(a));
+        assert_eq!(next(&[a, b, c], a, false), Some(c));
+        assert_eq!(next(&[a, b, c], c, false), Some(b));
+        assert_eq!(next(&[a], a, true), None);
+        assert_eq!(next(&[], a, false), None);
         // A layout not in the list, as from a window with its own, goes to the first.
-        assert_eq!(next(&[a, b], KeyboardLayout(9)), Some(b));
+        assert_eq!(next(&[a, b], KeyboardLayout(9), true), Some(b));
     }
 }

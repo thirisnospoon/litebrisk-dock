@@ -13,6 +13,9 @@ front; `docs/adr/0013-alt-tab.md` says what it reads.
 Win+1 to 9 open dock apps is off by default too, and listens in the same way
 (`docs/adr/0016-dock-keys.md`).
 
+Languages on Win+Space is off by default and listens in the same way
+(`docs/adr/0019-layout-panel.md`). On, the dock shows the keyboard layouts in its own panel.
+
 Dock on every monitor is on by default. The icon size and the magnification set in the dock are
 for the monitor of the main dock when it has values of its own, else for all.
 
@@ -36,6 +39,7 @@ dock closed:
   "windows_key": true,
   "alt_tab": false,
   "dock_keys": false,
+  "layout_panel": false,
   "check_updates": false,
   "idle_updates": false,
   "monitor": "\\\\?\\DISPLAY#DEL4321#5&1a2b3c4d&0&UID256#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}",
@@ -61,6 +65,7 @@ dock closed:
 | `windows_key` | Whether the Windows key pressed alone opens the launchpad | `true` |
 | `alt_tab` | Whether the dock shows its own switcher for Alt+Tab | `false` |
 | `dock_keys` | Whether Win+1 to 9 and Win+T are for the dock | `false` |
+| `layout_panel` | Whether the dock shows its own panel of keyboard layouts for Win+Space | `false` |
 | `check_updates` | Whether the dock asks GitHub once a day for a newer version | `false` |
 | `idle_updates` | Whether a newer version is installed by itself after five minutes without input; needs `check_updates` | `false` |
 | `skip_update` | The version that is not offered: skipped in the menu, or one that did not start | absent |

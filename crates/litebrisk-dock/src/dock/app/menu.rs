@@ -3,10 +3,12 @@
 
 use std::path::PathBuf;
 
+use domain::apps::AppKey;
 use domain::spring::Spring;
 use platform::PointPx;
 use platform::apps::{self, WindowId};
 use platform::compose::RectF;
+use platform::jump_list::JumpList;
 use platform::recent_files::OpenedBy;
 use platform::text::Text;
 use platform::window::{Button, Event, WindowRef};
@@ -30,7 +32,7 @@ const LEVEL_STEP: u8 = 2;
 /// The menu shown last; it keeps its rows while it fades out.
 pub(super) struct Menu {
     rows: Vec<Row>,
-    /// The item whose recent files are on their way.
+    /// The item whose app was asked what it offers.
     item: Option<String>,
     open: bool,
     pub(super) opening: Spring,
@@ -108,30 +110,33 @@ impl Dock {
         self.draw_menu();
     }
 
-    /// Asks for what the item of the open menu opened last.
-    pub(super) fn ask_recent(&mut self, name: String, by: OpenedBy) {
+    /// Asks for what the app of the open menu offers, and whose files to list.
+    pub(super) fn ask_offers(&mut self, name: String, by: Option<OpenedBy>, key: AppKey) {
         if self.menu.open {
             self.menu.item = Some(name.clone());
-            self.submit(Job::Recent { name, by });
+            self.submit(Job::Offers { name, by, key });
         }
     }
 
-    /// Adds the recent files above the rows of the menu they were asked for, which stay where
-    /// they are.
-    pub(super) fn recent_answered(
+    /// Adds the app's own actions and the recent files above the rows of the menu they were
+    /// asked for, which stay where they are.
+    pub(super) fn offers_answered(
         &mut self,
         window: WindowRef,
         name: &str,
-        result: platform::Result<Vec<PathBuf>>,
+        recent: platform::Result<Vec<PathBuf>>,
+        list: platform::Result<JumpList>,
     ) {
-        let files = match result {
-            Ok(files) => files,
-            Err(error) => return self.log.warn(format_args!("{error}")),
-        };
+        let files = self.or_none(recent);
+        let list = self.or_none(list);
         if !self.menu.open || self.menu.item.as_deref() != Some(name) {
             return;
         }
-        let mut rows = menu::recent_rows(&files);
+        let scale = self.geometry.scale;
+        let room = (self.geometry.monitor.height() as f32 - self.menu.above) / scale
+            - self.menu.size.1
+            - style::OVERFLOW_GAP;
+        let mut rows = menu::offered_rows(&list, &files, &self.menu.rows, room);
         let added = rows.len();
         if added == 0 {
             return;
@@ -151,6 +156,13 @@ impl Dock {
         self.menu.pressed = moved(self.menu.pressed);
         self.relayout(window);
         self.draw_menu();
+    }
+
+    fn or_none<T: Default>(&self, answer: platform::Result<T>) -> T {
+        answer.unwrap_or_else(|error| {
+            self.log.warn(format_args!("{error}"));
+            T::default()
+        })
     }
 
     /// The width of the widest label, in DIPs.
@@ -541,6 +553,7 @@ impl Dock {
                     | Command::EmptyBin
                     | Command::Open(_)
                     | Command::OpenElevated(_)
+                    | Command::Run(_)
                     | Command::Reveal(_)
             ),
         );
@@ -563,6 +576,7 @@ impl Dock {
                     elevated: true,
                 });
             }
+            Command::Run(link) => self.submit(Job::RunAction(link)),
             Command::Reveal(path) => self.submit(Job::Reveal { path }),
             Command::EmptyBin => self.empty_bin(),
             Command::Show(target) => apps::activate(target),

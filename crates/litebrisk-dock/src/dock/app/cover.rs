@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use platform::fullscreen;
+use platform::fullscreen::{self, FrontWatch};
 use platform::window::WindowRef;
 
 use super::Dock;
@@ -26,8 +26,25 @@ impl Dock {
         }
     }
 
+    /// Follows the size of the window in front, which may become full screen where it is.
+    fn follow_front(&mut self, window: WindowRef) {
+        let monitor = self.geometry.monitor;
+        if self
+            .front
+            .as_ref()
+            .is_some_and(|watch| watch.is_current(monitor))
+        {
+            return;
+        }
+        self.front = FrontWatch::new(window, monitor)
+            .inspect_err(|error| self.log.warn(format_args!("{error}")))
+            .ok()
+            .flatten();
+    }
+
     /// Looks whether a program fills the monitor, now and again shortly.
     pub(super) fn look_for_cover(&mut self, window: WindowRef) {
+        self.follow_front(window);
         self.update_cover(window);
         window.set_timer(COVER_TIMER, SECOND_LOOK);
     }

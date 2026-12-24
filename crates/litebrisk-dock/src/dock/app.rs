@@ -32,6 +32,7 @@ use domain::spring::Spring;
 use platform::appbar::{AppBar, AppBarNotice};
 use platform::apps::{self, WindowId, WindowWatch};
 use platform::drop_files::FileDrops;
+use platform::fullscreen::FrontWatch;
 use platform::monitor::Monitor;
 use platform::recent_files::OpenedBy;
 use platform::recycle_bin;
@@ -152,6 +153,8 @@ pub(crate) struct Dock {
     /// A program fills the monitor and the dock is hidden; and what Explorer said of it.
     covered: bool,
     told_covered: bool,
+    /// Tells when the window in front becomes full screen.
+    front: Option<FrontWatch>,
     /// Takes Alt+Tab and the dock's shortcuts from Windows.
     taken_keys: Option<TakenKeys>,
     /// What programs put on the buttons of their windows.
@@ -162,6 +165,8 @@ pub(crate) struct Dock {
     drops: Option<FileDrops>,
     /// Set while the dock itself has the keyboard.
     keyed: Option<Keyed>,
+    /// Turns to another keyboard layout not made yet; `true` for the next one.
+    layout_turns: Vec<bool>,
     /// The switcher's pictures are due.
     switch_due: bool,
     /// The windows here, the last used first.
@@ -309,11 +314,13 @@ impl Dock {
             launchpad_open: false,
             covered: false,
             told_covered: false,
+            front: None,
             taken_keys: None,
             marks: HashMap::new(),
             marks_asked: false,
             drops: None,
             keyed: None,
+            layout_turns: Vec::new(),
             switch_due: false,
             recent: Recent::default(),
             taskbar: data.map(|data| TaskbarOwner::new(data.journal())),
@@ -411,6 +418,7 @@ impl Dock {
             self.wait_for_shell(window);
         }
         self.watch_windows(window);
+        self.look_for_cover(window);
         self.watch_switching(window);
         self.accept_files(window);
         self.request_titles();
@@ -1083,7 +1091,9 @@ impl Dock {
                 result,
                 brightness,
             } => self.power_mode_answered(window, plugged_in, set, result, brightness),
-            Done::Recent { name, result } => self.recent_answered(window, &name, result),
+            Done::Offers { name, recent, list } => {
+                self.offers_answered(window, &name, recent, list);
+            }
             Done::Launch { result: Err(error) } => self.log.warn(format_args!("{error}")),
             Done::Save { result: Err(error) } => self.log.warn(format_args!("{error}")),
             Done::Launch { result: Ok(()) } | Done::Save { result: Ok(()) } => {}
@@ -1470,10 +1480,11 @@ impl Dock {
             rows.extend(close);
             rows.extend(menu_rows::elsewhere_rows(&titled(&item.elsewhere)));
         }
-        rows.push(Row {
-            separated: !rows.is_empty(),
-            ..Row::new(Command::Exit, "Exit")
-        });
+        // An app's menu is about the app: the dock's own is under the launchpad and beside the
+        // icons.
+        if rows.is_empty() {
+            rows.push(menu_rows::exit_row());
+        }
         let geometry = &self.geometry;
         let (center, top) = match index.and_then(|index| self.layout.slots.get(index)) {
             // Clear of the icon as large as it is now.
@@ -1483,12 +1494,13 @@ impl Dock {
             ),
             None => (beside, geometry.background_top),
         };
-        let recent = index
+        let asked = index
             .and_then(|index| self.items.get(index))
-            .and_then(|item| Some((item.name.clone(), opened_by(item)?)));
+            .filter(|item| matches!(item.kind, Kind::Pin(_) | Kind::Running))
+            .map(|item| (item.name.clone(), opened_by(item), item.key.clone()));
         self.open_menu(window, rows, center, top);
-        if let Some((name, by)) = recent {
-            self.ask_recent(name, by);
+        if let Some((name, by, key)) = asked {
+            self.ask_offers(name, by, key);
         }
     }
 
@@ -1562,6 +1574,11 @@ impl Dock {
             // Entering the dock reads the windows again, in case a window event was missed
             // (ADR 0005).
             Event::PointerMove(_) if !self.inside => {
+                // A program that fills the screen may have been missed too.
+                self.update_cover(window);
+                if self.covered {
+                    return;
+                }
                 self.inside = true;
                 self.request_windows();
                 self.respond(window, event);
@@ -1643,6 +1660,7 @@ impl Dock {
                 self.told_covered = full;
                 self.look_for_cover(window);
             }
+            Event::FrontResized => self.look_for_cover(window),
             Event::Timer(COVER_TIMER) => {
                 window.kill_timer(COVER_TIMER);
                 self.update_cover(window);

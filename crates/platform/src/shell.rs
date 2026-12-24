@@ -82,6 +82,8 @@ impl std::fmt::Debug for Pixels {
 
 /// The largest icon the shell is asked for; larger requests are clamped.
 const MAX_ICON: u32 = 256;
+/// The most programs looked through for one.
+const MOST_ENTRIES: usize = 2000;
 
 /// The icon of the shell item `name` (a path or a `shell:` name), `size` pixels square, scaled
 /// by the shell from the closest size the item has; smaller when it only has a small one.
@@ -353,6 +355,32 @@ pub fn program_item(id: &str) -> String {
 /// The installed programs, desktop and Store ones alike, at most `limit`. What the list holds
 /// besides programs is left out: documents, web pages, folders and uninstallers.
 pub fn programs(limit: usize) -> Result<Vec<Program>> {
+    let found = entries(limit)?;
+    // SAFETY: a known folder id; the string returned is taken and freed by `take_co_string`.
+    let windows = unsafe { SHGetKnownFolderPath(&FOLDERID_Windows, KF_FLAG_DEFAULT, None) }
+        .map(take_co_string)
+        .context("find the Windows folder")?;
+    let gone = |target: &str| {
+        Path::new(target).is_absolute() && matches!(Path::new(target).try_exists(), Ok(false))
+    };
+    Ok(sort_out(found, &windows, gone, &menu_folders()))
+}
+
+/// What Windows may know the program at `exe` as when its windows name no AppUserModelID: the
+/// ids of its entries in the list of programs, then its path. Looking through the list takes
+/// tenths of a second.
+pub fn program_ids(exe: &str) -> Result<Vec<String>> {
+    let wanted = exe.to_lowercase();
+    let mut ids: Vec<String> = entries(MOST_ENTRIES)?
+        .into_iter()
+        .filter(|entry| entry.target.to_lowercase() == wanted)
+        .map(|entry| entry.id)
+        .collect();
+    ids.push(exe.to_owned());
+    Ok(ids)
+}
+
+fn entries(limit: usize) -> Result<Vec<Entry>> {
     // SAFETY: the name outlives the call; no bind context.
     let folder: IShellItem =
         unsafe { SHCreateItemFromParsingName(&HSTRING::from("shell:AppsFolder"), None) }
@@ -371,14 +399,7 @@ pub fn programs(limit: usize) -> Result<Vec<Program>> {
         let [Some(item)] = next else { break };
         found.extend(entry(&item));
     }
-    // SAFETY: a known folder id; the string returned is taken and freed by `take_co_string`.
-    let windows = unsafe { SHGetKnownFolderPath(&FOLDERID_Windows, KF_FLAG_DEFAULT, None) }
-        .map(take_co_string)
-        .context("find the Windows folder")?;
-    let gone = |target: &str| {
-        Path::new(target).is_absolute() && matches!(Path::new(target).try_exists(), Ok(false))
-    };
-    Ok(sort_out(found, &windows, gone, &menu_folders()))
+    Ok(found)
 }
 
 /// The folder of the Start menu each shortcut is in, by the shortcut's name in lower case; the

@@ -15,6 +15,7 @@ use platform::apps::{self, WindowId};
 use platform::autostart;
 use platform::brightness;
 use platform::drop_files;
+use platform::jump_list::{self, JumpList, Link};
 use platform::network::{self, Network, NetworkWatch};
 use platform::power::{self, PowerMode};
 use platform::recent_files::{self, OpenedBy};
@@ -49,8 +50,15 @@ pub(crate) enum Job {
     },
     /// Opens files with an app: a program by its path, or a Store app by its id.
     OpenWith { app: Opener, files: Vec<String> },
-    /// Finds what an item opened last; `name` is the item's.
-    Recent { name: String, by: OpenedBy },
+    /// Finds what the app of an item offers; `name` is the item's.
+    Offers {
+        name: String,
+        /// Whose recent files.
+        by: Option<OpenedBy>,
+        key: AppKey,
+    },
+    /// Does something an app offered.
+    RunAction(Link),
     /// Shows a file in its folder.
     Reveal { path: String },
     /// Minimizes every window, or brings them back.
@@ -127,9 +135,10 @@ pub(crate) struct Running {
 }
 
 pub(crate) enum Done {
-    Recent {
+    Offers {
         name: String,
-        result: platform::Result<Vec<PathBuf>>,
+        recent: platform::Result<Vec<PathBuf>>,
+        list: platform::Result<JumpList>,
     },
     Icon {
         generation: u64,
@@ -250,9 +259,13 @@ fn run(job: Job, kept: &mut Kept) -> Done {
                 shell::launch(&name)
             },
         },
-        Job::Recent { name, by } => Done::Recent {
-            result: recent_files::find(&by, MOST_RECENT),
+        Job::Offers { name, by, key } => Done::Offers {
+            recent: by.map_or(Ok(Vec::new()), |by| recent_files::find(&by, MOST_RECENT)),
+            list: kept.jump_list(&key),
             name,
+        },
+        Job::RunAction(link) => Done::Launch {
+            result: jump_list::run(&link),
         },
         Job::OpenWith { app, files } => Done::Launch {
             result: match app {
@@ -356,14 +369,17 @@ fn fail(job: Job, error: &platform::Error) -> Done {
             name,
             result: Err(error.clone()),
         },
-        Job::Launch { .. } | Job::OpenWith { .. } | Job::Reveal { .. } | Job::ShowDesktop => {
-            Done::Launch {
-                result: Err(error.clone()),
-            }
-        }
-        Job::Recent { name, .. } => Done::Recent {
-            name,
+        Job::Launch { .. }
+        | Job::OpenWith { .. }
+        | Job::RunAction(_)
+        | Job::Reveal { .. }
+        | Job::ShowDesktop => Done::Launch {
             result: Err(error.clone()),
+        },
+        Job::Offers { name, .. } => Done::Offers {
+            name,
+            recent: Err(error.clone()),
+            list: Err(error.clone()),
         },
         Job::Title { name } => Done::Title {
             name,
@@ -430,6 +446,8 @@ struct Kept {
     sound: Option<Sound>,
     /// Names of programs with sound, by path.
     programs: HashMap<String, String>,
+    /// What Windows knows programs without an AppUserModelID as, by path.
+    program_ids: HashMap<String, Vec<String>>,
     network: Option<NetworkWatch>,
 }
 
@@ -475,6 +493,23 @@ impl Kept {
             .into_iter()
             .map(|source| (self.source_name(&source.source), source))
             .collect())
+    }
+
+    fn jump_list(&mut self, key: &AppKey) -> platform::Result<JumpList> {
+        if let Some(id) = key.app_id() {
+            return jump_list::read(&[id.to_owned()]);
+        }
+        let Some(exe) = key.exe() else {
+            return Ok(JumpList::default());
+        };
+        if let Some(ids) = self.program_ids.get(exe) {
+            return jump_list::read(ids);
+        }
+        if self.program_ids.len() >= MAX_NAMES {
+            self.program_ids.clear();
+        }
+        let ids = shell::program_ids(exe)?;
+        jump_list::read(self.program_ids.entry(exe.to_owned()).or_insert(ids))
     }
 
     fn source_name(&mut self, source: &Source) -> String {

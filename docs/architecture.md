@@ -21,7 +21,7 @@ taskbar back from the journal and exits.
 | shell | loads icons, launches apps, reads what pins name, lists the desktop's windows, draws tray icons, saves settings, asks Task Scheduler about the start at sign-in, reads the sound, the network and the power mode | a request from the UI thread |
 | tray | the notification area's `Shell_TrayWnd` window: receives programs' tray icon messages, forwards them to Explorer, does the same for badges and progress, keeps its place first in z-order | a program's tray icon message, a reorder of top-level windows, a claim from the UI thread |
 | update | asks GitHub for the latest release, downloads and starts the setup (ADR 0014); exists only while it does so | nothing: it runs once and ends |
-| taken keys | hears Alt+Tab for the dock's switcher (ADR 0013) and Win+1 to 9 and Win+T (ADR 0016); exists only while one of them is turned on and no program fills the screen | every key pressed or let go |
+| taken keys | hears Alt+Tab for the dock's switcher (ADR 0013), Win+1 to 9 and Win+T (ADR 0016), and Win+Space (ADR 0019); exists only while one of them is turned on and no program fills the screen | every key pressed or let go |
 
 The UI thread never waits on the shell, the disk or the tray thread. While nothing moves it
 blocks in `WaitMessage`. The threads are named (`ui`, `shell`, `tray`, `taken keys`, `update`); every other thread

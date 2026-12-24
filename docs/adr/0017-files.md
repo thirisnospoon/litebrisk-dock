@@ -27,7 +27,8 @@ does not change that: with it off there are no recent files in the menu.
 
 - The list each program gives the taskbar: `IApplicationDocumentLists` is documented for a
   program's own list. Asked for others it answered for 1 of 198 programs on the reference PC. The
-  files behind the lists have no documented format.
+  files behind the lists have no documented format. ADR 0020 reads those of the other kind, with
+  the tasks a program gives itself; they are far simpler.
 - Keeping our own record of what is opened: a history of the user's work that nobody asked for.
 
 ## Failure modes

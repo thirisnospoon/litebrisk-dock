@@ -62,6 +62,8 @@ pub(crate) const WM_RECYCLE_BIN: u32 = WM_APP + 3;
 /// Sent by [`ask`]. Versions of a program ask each other, so the number stays.
 const WM_ASKED: u32 = WM_APP + 4;
 pub(crate) const WM_DRAGGED: u32 = WM_APP + 5;
+/// Posted by a [`crate::fullscreen::FrontWatch`].
+pub(crate) const WM_FRONT_RESIZED: u32 = WM_APP + 6;
 
 /// How long [`ask`] waits for an answer.
 const ASK_TIMEOUT: Duration = Duration::from_secs(2);
@@ -93,6 +95,9 @@ pub enum Event {
     TaskbarCreated,
     /// Explorer showed one of its taskbar windows.
     TaskbarShown,
+    /// The window a [`FrontWatch`](crate::fullscreen::FrontWatch) follows began or ceased to
+    /// reach all edges of the monitor.
+    FrontResized,
     /// A top-level window was created, destroyed, replaced or activated somewhere on the
     /// desktop, while an [`apps::WindowWatch`](crate::apps::WindowWatch) is alive.
     WindowsChanged,
@@ -629,6 +634,7 @@ unsafe extern "system" fn window_proc<H: Handler>(
         WM_CAPTURECHANGED => Some(Event::CaptureLost),
         WM_APPBAR => AppBarNotice::from_message(wparam, lparam).map(Event::AppBar),
         WM_TASKBAR_SHOWN => Some(Event::TaskbarShown),
+        WM_FRONT_RESIZED => Some(Event::FrontResized),
         WM_RECYCLE_BIN => Some(Event::RecycleBinChanged),
         WM_WAKE => Some(Event::Wake),
         WM_DRAGGED => Some(Event::FilesDragged),

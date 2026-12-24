@@ -6,6 +6,7 @@ mod file_labels;
 mod flyout;
 mod geometry;
 mod launchpad;
+mod layouts;
 mod menu;
 mod options;
 mod panel;
@@ -30,6 +31,7 @@ use app::{Dock, Spot};
 use domain::switching::Command;
 use launchpad::Launchpad;
 pub(crate) use launchpad::{ICONS, run_icons};
+use layouts::LayoutPanel;
 use sides::Sides;
 use switcher::Switcher;
 
@@ -43,6 +45,7 @@ pub(crate) fn run(beside: bool) -> ExitCode {
     let log = Rc::new(log);
     let mut launchpad = Launchpad::new(Rc::clone(&log));
     let mut switcher = Switcher::new(Rc::clone(&log));
+    let mut layouts = LayoutPanel::new(Rc::clone(&log));
     let mut sides = Sides::new(Rc::clone(&log));
     let options = Options {
         class: product::DOCK_CLASS,
@@ -76,11 +79,13 @@ pub(crate) fn run(beside: bool) -> ExitCode {
         drew |= sides.run(&window);
         drew |= run_launchpad(&window, &sides, &mut launchpad);
         drew |= run_switcher(&window, &mut switcher);
+        drew |= run_layouts(&window, &mut layouts);
         window.with(Dock::arrive_when_ready);
         if drew {
             event_loop::wait_for_frame(FRAME_LIMIT);
         }
     };
+    drop(layouts);
     drop(switcher);
     drop(launchpad);
     drop(sides);
@@ -109,6 +114,19 @@ fn run_launchpad(window: &Window<Dock>, sides: &Sides, launchpad: &mut Launchpad
     window.with(|dock, window| dock.serve_launchpad(window, open, requests));
     sides.note_launchpad(open);
     drew
+}
+
+/// Turns to other keyboard layouts and makes the frame of their panel. Returns whether it drew.
+fn run_layouts(window: &Window<Dock>, layouts: &mut LayoutPanel) -> bool {
+    let turns = window.with(|dock, _| dock.take_layout_turns());
+    for forward in turns.unwrap_or_default() {
+        if let Some(choice) = window.with(|dock, _| dock.layout_choice()).flatten()
+            && let Some(layout) = layouts.turn(choice, forward)
+        {
+            window.with(|dock, window| dock.use_layout(window, layout));
+        }
+    }
+    layouts.frame()
 }
 
 /// Passes Alt+Tab on to the switcher and makes its frame. Returns whether it drew.

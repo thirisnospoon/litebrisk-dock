@@ -34,10 +34,12 @@ pub const DOCK_CLASS: &str = "LitebriskDock";
 pub const SIDE_CLASS: &str = "LitebriskDockSide";
 pub const LAUNCHPAD_CLASS: &str = "LitebriskDockPrograms";
 pub const SWITCHER_CLASS: &str = "LitebriskDockSwitcher";
+pub const LAYOUTS_CLASS: &str = "LitebriskDockLayouts";
 pub const SESSION_CLASS: &str = "LitebriskDockSession";
 pub const TITLE: &str = NAME;
 pub const LAUNCHPAD_TITLE: &str = "Programs";
 pub const SWITCHER_TITLE: &str = "Open windows";
+pub const LAYOUTS_TITLE: &str = "Keyboard layouts";
 
 /// The entry in Windows' list of installed apps, under the user's registry.
 #[must_use]

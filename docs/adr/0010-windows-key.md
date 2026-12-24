@@ -16,6 +16,10 @@ The dock listens to raw keyboard input, which it already does to show the keyboa
 it went down or up. A press of the Windows key with no other key before its release opens the
 launchpad, or closes it when it is open.
 
+Windows keeps the press of its own shortcuts, as Win+P or Win+Space, from raw input and lets only
+the release through. So the release of another key counts as its use, and when the Windows key is
+let go first, the dock asks whether anything else is held.
+
 Explorer opens the Start menu under the same condition. To keep it closed, the dock answers
 the Windows key going down by sending the key code 0xE8, which no keyboard has and Windows
 leaves unassigned. Explorer then sees a combination that means nothing. The Windows key itself
@@ -50,6 +54,8 @@ the Start menu at any time.
   closes when the launchpad takes the focus.
 - The window in front is elevated and the dock is not: Windows gives the dock neither the key
   nor the right to send one, so the Start menu opens as usual.
+- Another key is let go between the press and the release of the Windows key, as in fast typing:
+  the press does not count.
 - The release never arrives, as when the session is locked: the next press starts anew.
 - Raw input cannot be registered: logged, and the key opens the Start menu.
 

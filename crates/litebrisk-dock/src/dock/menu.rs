@@ -6,11 +6,13 @@ use std::path::PathBuf;
 use platform::apps::WindowId;
 use platform::compose::RectF;
 use platform::input::KeyboardLayout;
+use platform::jump_list::{Action, JumpList, Link};
 use platform::power::PowerMode;
 use platform::sound::Source;
 
 use super::file_labels::labels;
 use super::style::OVERFLOW_PADDING;
+use crate::product;
 
 const ROW: f32 = 30.0;
 /// Room for the hairline above a row that starts a group.
@@ -53,6 +55,8 @@ pub(crate) enum Command {
     Open(String),
     /// Likewise, as administrator; Windows asks the user first.
     OpenElevated(String),
+    /// Does something an app offers.
+    Run(Link),
     /// Shows a program in its folder.
     Reveal(String),
     /// Asks Windows to empty the recycle bin.
@@ -149,8 +153,77 @@ pub(crate) fn elsewhere_rows(windows: &[(WindowId, String)]) -> Vec<Row> {
     std::iter::once(note).chain(rows).collect()
 }
 
+/// The most entries shown of a list of an app, and the most of its tasks.
+const MAX_LISTED: usize = 6;
+const MAX_TASKS: usize = 12;
+
+/// The rows for what an app offers itself, to go above `below`: its lists, the files opened
+/// with it last and its tasks. The lists give way when all of it is higher than `room`.
+pub(crate) fn offered_rows(
+    list: &JumpList,
+    files: &[PathBuf],
+    below: &[Row],
+    room: f32,
+) -> Vec<Row> {
+    let row =
+        |action: &Action| Row::new(Command::Run(action.link.clone()), shortened(&action.title));
+    let tasks: Vec<Row> = list
+        .tasks
+        .iter()
+        .map(row)
+        .filter(|task| !below.iter().any(|row| same_label(row, task)))
+        .take(MAX_TASKS)
+        .collect();
+    let mut lists: Vec<Vec<Row>> = list
+        .groups
+        .iter()
+        .map(|(title, actions)| {
+            let entries = actions.iter().take(MAX_LISTED).map(row);
+            std::iter::once(Row::note(shortened(title)))
+                .chain(entries)
+                .collect()
+        })
+        .collect();
+    lists.push(recent_rows(files));
+    // The first row of `below` gets a hairline too.
+    let height = |lists: &[Vec<Row>]| {
+        let groups = lists.iter().filter(|list| !list.is_empty()).count();
+        let rows = lists.iter().map(Vec::len).sum::<usize>() + tasks.len();
+        rows as f32 * ROW + (groups + 1) as f32 * SEPARATOR
+    };
+    while height(&lists) > room
+        && let Some(longest) = lists.iter_mut().max_by_key(|list| list.len())
+        && longest.pop().is_some()
+    {
+        // A heading alone says nothing.
+        if longest.len() == 1 {
+            longest.clear();
+        }
+    }
+    let mut rows: Vec<Row> = Vec::new();
+    for group in lists.into_iter().chain([tasks]) {
+        let starts = rows.len();
+        rows.extend(group);
+        if starts > 0
+            && let Some(first) = rows.get_mut(starts)
+        {
+            first.separated = true;
+        }
+    }
+    rows
+}
+
+fn same_label(one: &Row, other: &Row) -> bool {
+    one.label.to_lowercase() == other.label.to_lowercase()
+}
+
+/// Ends the dock, by its name: next to apps a bare "Exit" would read as theirs.
+pub(crate) fn exit_row() -> Row {
+    Row::new(Command::Exit, format!("Exit {}", product::NAME))
+}
+
 /// The rows for what an app opened last, under a heading.
-pub(crate) fn recent_rows(files: &[PathBuf]) -> Vec<Row> {
+fn recent_rows(files: &[PathBuf]) -> Vec<Row> {
     let mut rows: Vec<Row> = labels(files)
         .iter()
         .zip(files)
@@ -413,6 +486,68 @@ mod tests {
             rows[1].command,
             Some(Command::Open(r"C:\a\plan.txt".into()))
         );
+    }
+
+    fn offered(tasks: usize, listed: usize) -> JumpList {
+        let actions = |what: &str, count| {
+            (0..count)
+                .map(|at| Action {
+                    title: format!("{what} {at}"),
+                    link: Link::default(),
+                })
+                .collect()
+        };
+        JumpList {
+            groups: vec![("Visited".into(), actions("page", listed))],
+            tasks: actions("task", tasks),
+        }
+    }
+
+    #[test]
+    fn what_an_app_offers_is_grouped() {
+        let files = [PathBuf::from(r"C:\a\plan.txt")];
+        let below = [Row::new(Command::Open("app".into()), "Task 0")];
+        let rows = offered_rows(&offered(2, 1), &files, &below, 1000.0);
+        let shown: Vec<(&str, bool)> = rows
+            .iter()
+            .map(|row| (row.label.as_str(), row.separated))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Visited", false),
+                ("page 0", false),
+                ("Recent", true),
+                ("plan.txt", false),
+                ("task 1", true),
+            ]
+        );
+        assert!(offered_rows(&JumpList::default(), &[], &below, 1000.0).is_empty());
+    }
+
+    #[test]
+    fn lists_give_way_to_tasks_when_there_is_little_room() {
+        let files = [PathBuf::from(r"C:\a\plan.txt")];
+        let list = offered(4, 6);
+        for room in [150.0, 250.0, 330.0, 400.0] {
+            let rows = offered_rows(&list, &files, &[], room);
+            let height: f32 = rows.iter().map(Row::height).sum();
+            assert!(height + SEPARATOR <= room, "{height} in {room}");
+            assert_eq!(
+                rows.iter()
+                    .filter(|row| row.label.starts_with("task"))
+                    .count(),
+                4
+            );
+            // No heading stands alone.
+            for (at, _) in rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.command.is_none())
+            {
+                assert!(rows[at + 1].command.is_some() && !rows[at + 1].separated);
+            }
+        }
     }
 
     #[test]
