@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use domain::spring::Spring;
 use domain::tap::Tap;
 use platform::apps;
 use platform::compose::RectF;
@@ -18,14 +17,16 @@ use platform::{PointPx, RectPx};
 
 use super::Dock;
 use super::status::Status;
+use crate::dock::day::{Click, Wish};
 use crate::dock::flyout::PanelWatch;
 use crate::dock::menu::{self, Command, Row};
-use crate::dock::options::{self, Control, SliderDrag};
+use crate::dock::options::{self, Control, Page, SliderDrag, Switches};
 use crate::dock::panel::{self, Entry, Grid, Part, Slot, Widths};
 use crate::dock::scene::{
     Area, BatteryLook, OptionLook, OptionState, OverflowLook, PanelLook, SignLook,
 };
 use crate::dock::status::Sign;
+use crate::dock::unfold::Unfold;
 use crate::dock::worker::Job;
 use crate::dock::{status, style};
 
@@ -105,6 +106,9 @@ pub(super) struct Notifications {
     slots: Vec<Slot>,
     grid: Grid,
     pub(super) view: View,
+    /// Which of the settings show.
+    pub(super) page: Page,
+    pub(super) switches: Switches,
     /// A setting's slider being dragged.
     pub(super) slider: Option<SliderDrag>,
     pub(super) hover: Option<Hit>,
@@ -115,13 +119,17 @@ pub(super) struct Notifications {
     pending: Option<(Vec<TrayIcon>, Instant)>,
     /// Whether the hidden icons are open, and how far they are, from 0 to 1.
     open: bool,
-    pub(super) opening: Spring,
+    pub(super) opening: Unfold,
     /// Whether a click makes the dock the active window.
     activatable: bool,
     /// The Windows panel last opened from a button, while it may be open.
     panel: PanelWatch,
+    /// The window that was in front before the dock was.
+    previous: Option<apps::WindowId>,
     /// The button pressed while its panel was open, so the release only closes it.
     dismissing: Option<Part>,
+    /// When a button last went down over the area.
+    pressed_at: Instant,
     /// How many more times to look for the quick settings panel to give it the focus.
     focus_tries: u32,
     drag: Option<Drag>,
@@ -207,16 +215,20 @@ impl Notifications {
             slots: Vec::new(),
             grid: Grid::new(0),
             view: View::Icons,
+            page: Page::default(),
+            switches: Switches::default(),
             slider: None,
             hover: None,
             pressed: None,
             last_click: None,
             pending: None,
             open: false,
-            opening: Spring::new(0.0, style::OVERFLOW_SETTLE),
+            opening: Unfold::default(),
             activatable: false,
             panel: PanelWatch::default(),
+            previous: None,
             dismissing: None,
+            pressed_at: Instant::now(),
             focus_tries: 0,
             drag: None,
         }
@@ -448,7 +460,7 @@ impl Notifications {
         if self.texts.is_some() {
             // Always room for the taller view, so the window does not change size, and the
             // dock in it does not jump, when a view or a short menu opens.
-            let room = self.popup().1.max(options::height());
+            let room = self.popup().1.max(Page::most_height());
             (width, room + style::OVERFLOW_GAP)
         } else {
             (0.0, 0.0)
@@ -459,7 +471,7 @@ impl Notifications {
     fn popup(&self) -> (f32, f32) {
         match self.view {
             View::Icons => (self.grid.width, self.grid.height),
-            View::Settings => (options::WIDTH, options::height()),
+            View::Settings => (options::WIDTH, self.page.height()),
         }
     }
 
@@ -638,6 +650,12 @@ impl Dock {
             })
             .collect();
         let refused = self.autostart_refused();
+        let area = &mut self.notifications;
+        for (control, &(value, _, _)) in Control::ALL.into_iter().zip(&settings) {
+            let shows =
+                area.open && area.view == View::Settings && area.page.span(control).is_some();
+            area.switches.aim(control, value as f32, shows);
+        }
         let area = &self.notifications;
         let (Some(scene), Some(texts)) = (&mut self.scene, &area.texts) else {
             return;
@@ -679,31 +697,52 @@ impl Dock {
                     .and_then(|_| area.text(&control.format(value), scale))
             })
             .collect();
+        let choices: Vec<Vec<Text>> = Control::ALL
+            .into_iter()
+            .map(|control| {
+                let names = control.choices().iter();
+                names.filter_map(|name| area.text(name, scale)).collect()
+            })
+            .collect();
         let refused = refused
             .then(|| area.text(options::AUTOSTART_REFUSED, scale))
             .flatten();
         let rows: Vec<OptionLook<'_>> = texts
             .labels
             .iter()
-            .zip(values.iter().zip(&settings))
-            .filter_map(|((control, label), (text, &(value, enabled, fraction)))| {
-                let control = *control;
-                let label = match &refused {
-                    Some(refused) if control == Control::Autostart => refused,
-                    _ => label,
-                };
-                let state = match (control.steps(), text) {
-                    (Some(_), Some(text)) => OptionState::Slider(fraction, text),
-                    (None, _) if control != Control::Back => OptionState::Toggle(value != 0),
-                    _ => return None,
-                };
-                Some(OptionLook {
-                    control,
-                    label,
-                    state,
-                    enabled,
-                })
-            })
+            .zip(values.iter().zip(&choices).zip(&settings))
+            .filter_map(
+                |((control, label), ((text, choices), &(_, enabled, fraction)))| {
+                    let control = *control;
+                    let label = match &refused {
+                        Some(refused) if control == Control::Autostart => refused,
+                        _ => label,
+                    };
+                    let state = match (control, control.steps(), text) {
+                        (Control::Back, ..) => return None,
+                        (Control::Group(group), ..) => {
+                            OptionState::Group(if area.page.is_open(group) {
+                                &texts.arrow_up
+                            } else {
+                                &texts.arrow_down
+                            })
+                        }
+                        (_, Some(_), text) => OptionState::Slider(fraction, text.as_ref()?),
+                        _ if !choices.is_empty() => {
+                            OptionState::Choice(choices, area.switches.value(control))
+                        }
+                        (_, None, _) => OptionState::Toggle(area.switches.value(control)),
+                    };
+                    Some(OptionLook {
+                        span: area.page.span(control)?,
+                        extent: control.extent(),
+                        control,
+                        label,
+                        state,
+                        enabled,
+                    })
+                },
+            )
             .collect();
         let overflow = match area.view {
             View::Icons => OverflowLook::Icons {
@@ -760,21 +799,30 @@ impl Dock {
     }
 
     /// Moves the hidden icons for this frame.
-    pub(super) fn place_overflow(&self) -> platform::Result<()> {
-        let Some(scene) = &self.scene else {
-            return Ok(());
-        };
+    pub(super) fn place_overflow(&mut self) -> platform::Result<()> {
         let rect = self.overflow_rect();
-        scene.place_overflow(
-            rect.left,
-            rect.top,
-            self.notifications.opening.value(),
-            self.geometry.scale,
-        )
+        self.notifications.opening.aim(rect);
+        let look = self.notifications.opening.look(rect.bottom);
+        let scene = self.scene.as_ref();
+        scene.map_or(Ok(()), |scene| {
+            let switches = &self.notifications.switches;
+            scene.place_switches(|control| switches.value(control))?;
+            scene.place_overflow(&look, rect, self.geometry.scale)
+        })
     }
 
     pub(super) fn close_overflow(&mut self, window: WindowRef) {
         self.set_overflow_open(window, false);
+    }
+
+    /// Closes what is above the arrow because the user asked for that, and gives the focus back.
+    /// Closed by a turn to another window, the focus is there already.
+    fn dismiss_overflow(&mut self, window: WindowRef) {
+        self.set_overflow_open(window, false);
+        if apps::foreground() == window.id() {
+            let previous = self.notifications.previous.take();
+            self.refocus(previous);
+        }
     }
 
     fn set_overflow_open(&mut self, window: WindowRef, open: bool) {
@@ -787,9 +835,11 @@ impl Dock {
             self.notifications.view = View::Icons;
         }
         self.notifications.open = open;
-        self.notifications
-            .opening
-            .set_target(if open { 1.0 } else { 0.0 });
+        if open {
+            self.notifications.opening.open();
+        } else {
+            self.notifications.opening.close();
+        }
         // Active, the window hears when the user turns elsewhere, and gets Esc. The click on
         // the arrow has already made it active (see `set_activatable`); a drag that opens
         // them asks for it.
@@ -819,7 +869,10 @@ impl Dock {
                 return Some(match self.notifications.view {
                     View::Icons if grid.on_footer(x, y) => Hit::Footer,
                     View::Icons => grid.cell_at(x, y).map_or(Hit::Overflow, Hit::Cell),
-                    View::Settings => options::control_at(x, y).map_or(Hit::Overflow, Hit::Option),
+                    View::Settings => {
+                        let page = self.notifications.page;
+                        page.control_at(x, y).map_or(Hit::Overflow, Hit::Option)
+                    }
                 });
             }
         }
@@ -893,21 +946,8 @@ impl Dock {
                 Some((Area::Overflow, self.row_highlight(width, top, bottom)))
             }
             // Sliders show where they are by their knob; only what is clicked is lit.
-            Hit::Option(
-                control @ (Control::Back
-                | Control::Magnification
-                | Control::EveryMonitor
-                | Control::RecycleBin
-                | Control::BatteryPercent
-                | Control::WindowsKey
-                | Control::AltTab
-                | Control::DockKeys
-                | Control::LayoutPanel
-                | Control::CheckUpdates
-                | Control::IdleUpdates
-                | Control::Autostart),
-            ) => {
-                let (top, bottom) = control.span();
+            Hit::Option(control) if control.steps().is_none() => {
+                let (top, bottom) = self.notifications.page.span(control)?;
                 Some((
                     Area::Overflow,
                     self.row_highlight(options::WIDTH, top, bottom),
@@ -1113,6 +1153,7 @@ impl Dock {
                 self.notifications
                     .panel
                     .activated(clicked, !program_in_front);
+                self.notifications.previous = previous;
                 true
             }
             Event::Deactivated => {
@@ -1129,7 +1170,7 @@ impl Dock {
                 } else if self.notifications.drag.is_some() {
                     self.cancel_drag(window);
                 } else {
-                    self.set_overflow_open(window, false);
+                    self.dismiss_overflow(window);
                 }
                 true
             }
@@ -1159,9 +1200,10 @@ impl Dock {
                 .slots
                 .get(slot)
                 .map(|slot| slot.part)
-                .filter(|part| matches!(part, Part::Network | Part::QuickSettings | Part::Clock)),
+                .filter(|part| matches!(part, Part::Network | Part::QuickSettings)),
             _ => None,
         };
+        self.notifications.pressed_at = Instant::now();
         let closes = self.notifications.panel.pressed(panel_button);
         self.notifications.dismissing = panel_button.filter(|_| closes);
         if closes {
@@ -1247,7 +1289,24 @@ impl Dock {
             (Hit::Option(Control::LayoutPanel), Button::Left, true) => {
                 return self.toggle_layout_panel(window);
             }
-            (Hit::Corner, Button::Left, true) => return self.submit(Job::ShowDesktop),
+            (Hit::Option(Control::VolumePanel), Button::Left, true) => {
+                return self.toggle_volume_panel(window);
+            }
+            (Hit::Option(Control::SoftMenus), Button::Left, true) => {
+                return self.toggle_soft_menus(window);
+            }
+            (Hit::Option(Control::BluetoothCard), Button::Left, true) => {
+                return self.toggle_bluetooth_card(window);
+            }
+            (Hit::Option(Control::Group(group)), Button::Left, true) => {
+                self.notifications.page.toggle(group);
+                return self.relayout(window);
+            }
+            (Hit::Option(Control::Minimize), Button::Left, true) => {
+                let choice = Control::Minimize.choice_at(self.along_options(point));
+                return self.choose_minimize(window, choice);
+            }
+            (Hit::Corner, Button::Left, true) => return self.shown_desktop.toggle(),
             (Hit::Corner, Button::Right, true) => return self.area_menu(window, point),
             (Hit::Option(Control::CheckUpdates), Button::Left, true) => {
                 return self.toggle_update_check(window);
@@ -1280,16 +1339,19 @@ impl Dock {
         };
         match (part, button) {
             (Part::Arrow, Button::Left) => {
-                let open = !self.notifications.open;
-                self.set_overflow_open(window, open);
+                if self.notifications.open {
+                    self.dismiss_overflow(window);
+                } else {
+                    self.set_overflow_open(window, true);
+                }
             }
             // A second click on the button closes its panel, as on the taskbar: the panel
             // closes itself on the press, and is not opened again on the release.
-            (Part::Network | Part::QuickSettings | Part::Clock, Button::Left)
+            (Part::Network | Part::QuickSettings, Button::Left)
                 if self.notifications.dismissing.take() == Some(part) => {}
             (Part::QuickSettings, Button::Left) => self.open_panel(window, part, QUICK_SETTINGS),
             (Part::Network, Button::Left) => self.open_panel(window, part, NETWORKS),
-            (Part::Clock, Button::Left) => self.open_panel(window, part, NOTIFICATIONS),
+            (Part::Clock, Button::Left) => self.click_clock(),
             (Part::Language, Button::Left) => self.next_language(window, apps::foreground()),
             (Part::Language, Button::Right) => self.language_menu(window, hit),
             (Part::Update, _) => self.update_menu(window),
@@ -1349,6 +1411,41 @@ impl Dock {
         PointPx {
             x: geometry.window.left + x as i32,
             y: geometry.window.top + y as i32,
+        }
+    }
+
+    fn click_clock(&mut self) {
+        let geometry = &self.geometry;
+        let gap = (style::OVERFLOW_GAP * geometry.scale).round();
+        let corner = (
+            geometry.window.left + geometry.panel_right as i32,
+            geometry.window.top + (geometry.panel_top - gap) as i32,
+        );
+        self.clock_click = self.place().map(|(monitor, _)| Click {
+            monitor,
+            corner,
+            pressed: self.notifications.pressed_at,
+            previous: apps::foreground(),
+            town: self.settings.weather.clone(),
+        });
+    }
+
+    pub(crate) fn take_clock_click(&mut self) -> Option<Click> {
+        self.clock_click.take()
+    }
+
+    /// Does what the calendar asks for.
+    pub(crate) fn grant(&mut self, window: WindowRef, wish: Wish) {
+        match wish {
+            Wish::Notifications => self.open_panel(window, Part::Clock, NOTIFICATIONS),
+            Wish::Page(address) => self.submit(Job::Launch {
+                name: address.to_owned(),
+                elevated: false,
+            }),
+            Wish::Town(town) => {
+                self.settings.weather = town;
+                self.save_settings();
+            }
         }
     }
 
@@ -1580,9 +1677,13 @@ impl Dock {
     }
 
     /// Hears of keys while there is more than one layout to switch between or the Windows key
-    /// opens the launchpad.
+    /// opens the launchpad. The dock hears of them from the keys it takes, while it takes any.
     pub(super) fn watch_keys(&mut self, window: WindowRef) {
-        if self.notifications.layouts.len() < 2 && !self.settings.windows_key {
+        if self.is_side() {
+            return;
+        }
+        let wanted = self.has_layouts() || self.settings.windows_key;
+        if !wanted || self.taken_keys.is_some() {
             self.notifications.keys = None;
         } else if self.notifications.keys.is_none() {
             match KeyWatch::new(window) {

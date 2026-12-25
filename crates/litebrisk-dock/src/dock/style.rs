@@ -52,8 +52,13 @@ pub(crate) const OVERFLOW_HINT: &str = "Drag icons here to hide them";
 /// least width that fits its label.
 pub(crate) const OVERFLOW_FOOTER: f32 = 32.0;
 pub(crate) const OVERFLOW_FOOTER_WIDTH: f32 = 150.0;
-/// How far the hidden icons rise as they open.
-pub(crate) const OVERFLOW_RISE: f32 = 6.0;
+/// The app's icon in place of a window's picture that cannot be had.
+pub(crate) const PREVIEW_ICON: f32 = 48.0;
+/// The hairline around a window's picture, and the button that closes the window.
+pub(crate) const PREVIEW_LINE: Color = Color::rgba(255, 255, 255, 0.14);
+pub(crate) const PREVIEW_CLOSE: Color = Color::rgba(28, 28, 34, 0.88);
+/// How far a panel rises as it opens.
+pub(crate) const RISE: f32 = 12.0;
 /// How far the pointer moves with a button down before an icon is dragged.
 pub(crate) const DRAG_THRESHOLD: f32 = 4.0;
 /// A dragged icon is shown this much larger, so it reads as lifted.
@@ -162,8 +167,14 @@ pub(crate) const HOVER_SETTLE: Duration = Duration::from_millis(240);
 pub(crate) const ROW_SETTLE: Duration = Duration::from_millis(220);
 /// How long the notification area takes to widen or narrow when an icon comes or goes.
 pub(crate) const PANEL_SETTLE: Duration = Duration::from_millis(160);
-/// How long the hidden icons take to open or close.
-pub(crate) const OVERFLOW_SETTLE: Duration = Duration::from_millis(140);
+/// How long a panel or a menu takes to open and to close, and to turn into another size.
+pub(crate) const OPEN_SETTLE: Duration = Duration::from_millis(420);
+pub(crate) const CLOSE_SETTLE: Duration = Duration::from_millis(260);
+pub(crate) const TURN_SETTLE: Duration = Duration::from_millis(380);
+/// How long a label takes to come and go.
+pub(crate) const LABEL_SETTLE: Duration = Duration::from_millis(220);
+/// How long a switch in the settings takes to go over.
+pub(crate) const SWITCH_SETTLE: Duration = Duration::from_millis(300);
 
 /// The opacity of an icon while the button is held on it.
 pub(crate) const PRESSED_OPACITY: f32 = 0.6;

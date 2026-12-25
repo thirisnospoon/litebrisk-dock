@@ -56,7 +56,7 @@ impl Default for Tip {
             open: false,
             waiting: None,
             dismissed: None,
-            opening: Spring::new(0.0, style::OVERFLOW_SETTLE),
+            opening: Spring::new(0.0, style::LABEL_SETTLE),
             size: (0.0, 0.0),
         }
     }
@@ -349,11 +349,12 @@ impl Dock {
     /// The part of the window the label may be in, while it is open. An app's label moves with
     /// its icon, so that is all the room the row can take, and as high as an icon can lift it.
     pub(super) fn tip_region(&self) -> Option<RectPx> {
-        let about = self.tip.about.filter(|_| self.tip.open)?;
+        let fading = !self.tip.open && self.tip.opening.value() > 0.0;
+        let about = self.tip.about.filter(|_| self.tip.open || fading)?;
         let (left, top) = self.tip_corner()?;
         let (width, height) = self.tip.size;
         Some(match about {
-            About::Item(_) => {
+            About::Item(_) if !fading => {
                 let geometry = &self.geometry;
                 let gap = (style::OVERFLOW_GAP * geometry.scale) as i32;
                 RectPx {
@@ -363,7 +364,7 @@ impl Dock {
                     bottom: geometry.background_top as i32,
                 }
             }
-            About::Area(_) => RectPx {
+            _ => RectPx {
                 left: left as i32,
                 top: top as i32,
                 right: (left + width) as i32,

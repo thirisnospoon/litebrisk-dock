@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "calendar"
+version = "0.3.0"
+
+[[package]]
 name = "cc"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -20,7 +24,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "domain"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "embed-resource"
@@ -78,14 +82,16 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "litebrisk-dock"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
+ "calendar",
  "domain",
  "embed-resource",
  "platform",
  "product",
  "store",
  "update",
+ "weather",
 ]
 
 [[package]]
@@ -96,7 +102,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "platform"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "domain",
  "thiserror",
@@ -115,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "product"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "quote"
@@ -195,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "setup"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "embed-resource",
  "platform",
@@ -211,7 +217,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "domain",
  "serde",
@@ -308,7 +314,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "update"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "platform",
  "product",
@@ -334,6 +340,14 @@ checksum = "fb067e4cbd1ff067d1df46c9194b5de0e98efd2810bbc95c5d5e5f25a3231150"
 dependencies = [
  "cc",
  "libc",
+]
+
+[[package]]
+name = "weather"
+version = "0.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -499,7 +513,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "platform",
  "product",

@@ -33,21 +33,25 @@ pub(super) type Answer = (Key, Option<Pixels>);
 
 /// Starts loading what comes through the sender returned; ends, with the helper, when that is
 /// dropped. `answer` gets one answer for each request, on another thread. With `quiet` the
-/// helper only takes processor time nothing else wants.
+/// helper only takes processor time nothing else wants. `failed` hears once why there is no helper.
 pub(super) fn start(
     quiet: bool,
     answer: impl Fn(Answer) + Clone + Send + 'static,
+    failed: impl FnOnce(String) + Send + 'static,
 ) -> io::Result<Sender<Key>> {
     let (requests, wanted) = mpsc::channel::<Key>();
     thread::Builder::new().name("icons".into()).spawn(move || {
         let mut helper: Option<Helper> = None;
+        let mut failed = Some(failed);
         for key in wanted {
             // One that has ended, by a fault in an icon handler, is replaced. What it had
             // been asked is answered with nothing, so the fault does not repeat.
             if helper.as_mut().is_some_and(|helper| helper.ask(&key)) {
                 continue;
             }
-            helper = Helper::start(quiet, answer.clone());
+            helper = Helper::start(quiet, answer.clone())
+                .map_err(|error| failed.take().map(|failed| failed(error)))
+                .ok();
             if !helper.as_mut().is_some_and(|helper| helper.ask(&key)) {
                 answer((key, None));
             }
@@ -67,16 +71,17 @@ struct Helper {
 }
 
 impl Helper {
-    fn start(quiet: bool, answer: impl Fn(Answer) + Send + 'static) -> Option<Self> {
-        let job = Job::new().ok()?;
-        let (_, requests, answers) = Child::spawn_self_piped(&job, &[ICONS], quiet).ok()?;
+    fn start(quiet: bool, answer: impl Fn(Answer) + Send + 'static) -> Result<Self, String> {
+        let job = Job::new().map_err(|error| error.to_string())?;
+        let (_, requests, answers) =
+            Child::spawn_self_piped(&job, &[ICONS], quiet).map_err(|error| error.to_string())?;
         let pending = Arc::new(Mutex::new(Some(Vec::new())));
         let shared = Arc::clone(&pending);
         thread::Builder::new()
             .name("icon answers".into())
             .spawn(move || pass_on(answers, &shared, answer))
-            .ok()?;
-        Some(Self {
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
             requests,
             pending,
             _job: job,

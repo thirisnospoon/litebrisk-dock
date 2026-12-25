@@ -61,8 +61,6 @@ pub(crate) enum Job {
     RunAction(Link),
     /// Shows a file in its folder.
     Reveal { path: String },
-    /// Minimizes every window, or brings them back.
-    ShowDesktop,
     /// Locks, ends the session or turns the PC off.
     End(End),
     /// What the app of an item is called.
@@ -279,9 +277,6 @@ fn run(job: Job, kept: &mut Kept) -> Done {
         Job::End(how) => Done::Launch {
             result: session::end(how),
         },
-        Job::ShowDesktop => Done::Launch {
-            result: shell::toggle_desktop(),
-        },
         Job::Title { name } => Done::Title {
             result: shell::title(&name),
             name,
@@ -369,13 +364,11 @@ fn fail(job: Job, error: &platform::Error) -> Done {
             name,
             result: Err(error.clone()),
         },
-        Job::Launch { .. }
-        | Job::OpenWith { .. }
-        | Job::RunAction(_)
-        | Job::Reveal { .. }
-        | Job::ShowDesktop => Done::Launch {
-            result: Err(error.clone()),
-        },
+        Job::Launch { .. } | Job::OpenWith { .. } | Job::RunAction(_) | Job::Reveal { .. } => {
+            Done::Launch {
+                result: Err(error.clone()),
+            }
+        }
         Job::Offers { name, .. } => Done::Offers {
             name,
             recent: Err(error.clone()),

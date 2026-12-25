@@ -1,5 +1,6 @@
 //! The pictures of an app's windows above its icon, as pure layout: a row of cards, each with
-//! the window's title, a button that closes it, and its picture. Lengths are in DIPs from the
+//! the window's picture, a button that closes it in the picture's corner, and under it the app's
+//! icon and the window's title. Lengths are in DIPs from the
 //! top-left corner.
 
 use platform::compose::RectF;
@@ -7,11 +8,19 @@ use platform::compose::RectF;
 use super::style::OVERFLOW_PADDING;
 
 /// The most a picture takes, and the least width of a card's content, so a title fits.
-const PICTURE: (f32, f32) = (208.0, 124.0);
+const PICTURE: (f32, f32) = (232.0, 140.0);
 const MIN_CONTENT: f32 = 132.0;
 const INSET: f32 = 8.0;
-const TITLE: f32 = 28.0;
-const CLOSE: f32 = 22.0;
+/// The least room for a picture, which is also enough for the icon in place of a missing one.
+const MIN_PICTURE_HEIGHT: f32 = 64.0;
+/// The line with the title, under the picture.
+const TITLE: f32 = 32.0;
+pub(crate) const ICON: f32 = 16.0;
+const ICON_SPACE: f32 = 7.0;
+pub(crate) const CLOSE: f32 = 22.0;
+/// Between the button and the edges of the picture.
+const CLOSE_INSET: f32 = 6.0;
+pub(crate) const PICTURE_RADIUS: f32 = 8.0;
 /// How far the pictures shrink when the cards do not fit, before some are left out.
 const SHRINK: [f32; 4] = [1.0, 0.85, 0.7, 0.55];
 
@@ -26,15 +35,19 @@ pub(crate) struct Card {
 impl Card {
     /// The most width the title takes.
     pub(crate) fn title_width(&self) -> f32 {
-        self.close.left - self.title_left() - INSET / 2.0
+        self.rect.right - INSET - self.title_left()
     }
 
-    pub(crate) fn title_left(&self) -> f32 {
+    pub(crate) fn icon_left(&self) -> f32 {
         self.rect.left + INSET
     }
 
+    pub(crate) fn title_left(&self) -> f32 {
+        self.icon_left() + ICON + ICON_SPACE
+    }
+
     pub(crate) fn title_middle(&self) -> f32 {
-        (self.close.top + self.close.bottom) / 2.0
+        self.rect.bottom - TITLE / 2.0
     }
 }
 
@@ -69,22 +82,38 @@ pub(crate) fn arrange(sizes: &[(f32, f32)], room: f32) -> (Vec<Card>, (f32, f32)
 fn lay_out(sizes: &[(f32, f32)], shrink: f32) -> (Vec<Card>, (f32, f32)) {
     let most = (PICTURE.0 * shrink, PICTURE.1 * shrink);
     let top = OVERFLOW_PADDING;
-    let bottom = top + TITLE + most.1 + INSET;
-    let mut left = OVERFLOW_PADDING;
-    let cards = sizes
+    let pictures: Vec<(f32, f32)> = sizes
         .iter()
         .map(|&(width, height)| {
             // Never larger than the window itself.
             let scale = (most.0 / width.max(1.0))
                 .min(most.1 / height.max(1.0))
                 .min(1.0);
-            let (width, height) = (width * scale, height * scale);
+            (width * scale, height * scale)
+        })
+        .collect();
+    let tallest = pictures
+        .iter()
+        .fold(MIN_PICTURE_HEIGHT, |most, picture| most.max(picture.1));
+    let bottom = top + INSET + tallest + TITLE;
+    let mut left = OVERFLOW_PADDING;
+    let cards = pictures
+        .into_iter()
+        .map(|(width, height)| {
             let content = width.max(MIN_CONTENT);
             let right = left + content + 2.0 * INSET;
             let picture_left = left + INSET + (content - width) / 2.0;
-            let picture_top = top + TITLE + (most.1 - height) / 2.0;
-            let close_right = right - (TITLE - CLOSE) / 2.0;
-            let close_top = top + (TITLE - CLOSE) / 2.0;
+            let picture_top = top + INSET + (tallest - height) / 2.0;
+            // A small picture leaves the button in the corner of the card.
+            let small = width < 2.0 * CLOSE || height < 2.0 * CLOSE;
+            let (close_right, close_top) = if small {
+                (right - CLOSE_INSET, top + CLOSE_INSET)
+            } else {
+                (
+                    picture_left + width - CLOSE_INSET,
+                    picture_top + CLOSE_INSET,
+                )
+            };
             let card = Card {
                 rect: RectF {
                     left,
@@ -140,7 +169,7 @@ mod tests {
             assert!((width / height - size.0 / size.1).abs() < 0.01, "{size:?}");
             assert!(width <= size.0 && width <= PICTURE.0 + 0.01);
             assert!(picture.left >= rect.left && picture.right <= rect.right);
-            assert!(picture.top >= rect.top + TITLE && picture.bottom <= rect.bottom);
+            assert!(picture.top >= rect.top && picture.bottom <= rect.bottom - TITLE);
         }
     }
 
@@ -170,5 +199,7 @@ mod tests {
         );
         assert_eq!(hit(&cards, size.0 - 1.0, size.1 - 1.0), None);
         assert!(cards[0].title_width() > 80.0);
+        let (tiny, _) = arrange(&[(0.0, 0.0)], 1000.0);
+        assert!(tiny[0].close.right <= tiny[0].rect.right);
     }
 }

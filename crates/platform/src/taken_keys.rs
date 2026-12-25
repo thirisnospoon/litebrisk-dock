@@ -1,6 +1,6 @@
 //! Hears Alt+Tab (ADR 0013), Win+1 to 9 and Win+T (ADR 0016) and Win+Space (ADR 0019) before
 //! Windows does. The one place that is called for every key; nothing about a key leaves it but
-//! [`Taken`].
+//! [`Taken`] and [`KeyUse`](crate::input::KeyUse).
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -54,7 +54,8 @@ pub enum Taken {
     Shortcut(Shortcut),
 }
 
-/// Takes keys and wakes a window with what was pressed. Stops when dropped.
+/// Takes keys and wakes a window with what was pressed. Of every key it tells the window what an
+/// [`input::KeyWatch`] would, which cannot be alive at the same time. Stops when dropped.
 #[derive(Debug)]
 pub struct TakenKeys {
     wanted: Wanted,
@@ -141,6 +142,10 @@ struct Listener {
 impl Listener {
     /// Returns whether the key is taken from everyone else.
     fn hear(&mut self, event: &KBDLLHOOKSTRUCT) -> bool {
+        let key = VIRTUAL_KEY(event.vkCode as u16);
+        if let Some(used) = input::classify(key, event.flags.contains(LLKHF_UP)) {
+            self.waker.key_used(used);
+        }
         if let Some(keys) = &mut self.shortcuts
             && let Some(stroke) = shortcut_stroke(event)
         {

@@ -90,9 +90,11 @@ the front. They go away a quarter of a second after the pointer has left both th
 them. The right-click menu lists the windows by title when there are several, and closes one
 or all of them.
 
-The pictures are desktop compositor thumbnails (`DwmRegisterThumbnail`): the compositor
-draws them on the dock's window, and the dock never has their pixels. They exist only while
-shown. Titles are read with `GetWindowTextW`, which for another process returns the text
+The pictures are live layers of the compositor (`platform::live_layer`, ADR 0022): it draws them
+inside the panel, so they get round corners and move and fade with it, and the dock never has
+their pixels. They exist until the panel has faded. A window that gives no such picture shows its
+app's icon. The thumbnails of `DwmRegisterThumbnail`, the documented call, are drawn over
+everything else in the window and cannot be clipped to a round shape. Titles are read with `GetWindowTextW`, which for another process returns the text
 Windows keeps and does not ask the window. Closing posts `WM_SYSCOMMAND` with `SC_CLOSE`, what
 the window's own close button sends, so a program still asks about unsaved work.
 

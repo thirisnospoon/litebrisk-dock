@@ -31,20 +31,22 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SMTO_ABORTIFHUNG, SPI_SETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOOWNERZORDER, SWP_NOSIZE, SendMessageTimeoutW, SetForegroundWindow, SetTimer,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, WA_CLICKACTIVE, WA_INACTIVE, WINDOW_EX_STYLE,
-    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_ENDSESSION, WM_INPUT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY,
-    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE,
-    WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DEVICECHANGE, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_ENDSESSION, WM_HOTKEY, WM_INPUT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE,
+    WM_NCDESTROY, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::appbar::AppBarNotice;
 use crate::apps::WindowId;
+use crate::bluetooth::{self, BluetoothNotice};
 use crate::error::Context;
 use crate::input::{self, KeyUse};
-use crate::{Error, PointPx, RectPx, Result};
+use crate::volume_keys::VolumeKey;
+use crate::{Error, PointPx, RectPx, Result, brightness, volume_keys};
 
 /// Sent after TrackMouseEvent when the pointer leaves. Defined here because the `windows`
 /// crate files it under common controls, a feature this crate does not otherwise need.
@@ -64,6 +66,19 @@ const WM_ASKED: u32 = WM_APP + 4;
 pub(crate) const WM_DRAGGED: u32 = WM_APP + 5;
 /// Posted by a [`crate::fullscreen::FrontWatch`].
 pub(crate) const WM_FRONT_RESIZED: u32 = WM_APP + 6;
+
+/// Posted by a [`crate::minimizing::MinimizeWatch`].
+pub(crate) const WM_MINIMIZED: u32 = WM_APP + 7;
+
+/// Posted by [`Waker::key_used`].
+const WM_KEY_USED: u32 = WM_APP + 8;
+
+/// Posted by a [`crate::menus::MenuWatch`].
+pub(crate) const WM_MENU_OPENED: u32 = WM_APP + 9;
+/// Posted by a [`FlyoutWatch`](crate::flyout::FlyoutWatch).
+pub(crate) const WM_FLYOUT_HIDDEN: u32 = WM_APP + 10;
+/// Posted by a [`ShowWatch`](crate::opening::ShowWatch).
+pub(crate) const WM_WINDOW_SHOWN: u32 = WM_APP + 11;
 
 /// How long [`ask`] waits for an answer.
 const ASK_TIMEOUT: Duration = Duration::from_secs(2);
@@ -98,6 +113,23 @@ pub enum Event {
     /// The window a [`FrontWatch`](crate::fullscreen::FrontWatch) follows began or ceased to
     /// reach all edges of the monitor.
     FrontResized,
+    /// A window was minimized; the [`MinimizeWatch`](crate::minimizing::MinimizeWatch) knows
+    /// which.
+    Minimized,
+    /// A program showed a window; the [`ShowWatch`](crate::opening::ShowWatch) knows which.
+    WindowShown,
+    /// A program opened or closed a menu; the [`MenuWatch`](crate::menus::MenuWatch) knows which
+    /// opened.
+    MenuOpened,
+    /// Windows showed its panel for the brightness keys, and a
+    /// [`FlyoutWatch`](crate::flyout::FlyoutWatch) hid it.
+    FlyoutHidden,
+    /// The brightness of the PC's own screen in percent, while a
+    /// [`BrightnessWatch`](crate::brightness::BrightnessWatch) is alive.
+    Brightness(u8),
+    /// A Bluetooth device connected or left, or an adapter did, while a
+    /// [`ConnectionWatch`](crate::bluetooth::ConnectionWatch) is alive.
+    Bluetooth(BluetoothNotice),
     /// A top-level window was created, destroyed, replaced or activated somewhere on the
     /// desktop, while an [`apps::WindowWatch`](crate::apps::WindowWatch) is alive.
     WindowsChanged,
@@ -105,7 +137,8 @@ pub enum Event {
     /// under the same condition.
     WindowFlashed(WindowId),
     /// A key went down or up in any program, while an
-    /// [`input::KeyWatch`](crate::input::KeyWatch) is alive.
+    /// [`input::KeyWatch`](crate::input::KeyWatch) or
+    /// [`TakenKeys`](crate::taken_keys::TakenKeys) is alive.
     KeyboardUsed(KeyUse),
     AppBar(AppBarNotice),
     /// Another thread called [`Waker::wake`].
@@ -139,6 +172,8 @@ pub enum Event {
     Deactivated,
     /// A key was pressed while the window was active: the virtual-key code.
     Key(u16),
+    /// A volume key was pressed while [`VolumeKeys`](crate::volume_keys::VolumeKeys) has them.
+    VolumeKey(VolumeKey),
     /// The user typed a character while the window was active. Never a control character.
     Text(char),
     /// The wheel turned over the active window: 120 is one notch, more is down or right.
@@ -173,6 +208,8 @@ pub struct Options {
     pub no_activate: bool,
     /// Content comes only from composition visuals; the window has no redirection surface.
     pub composited: bool,
+    /// The pointer reaches the windows below. Only for a composited window.
+    pub click_through: bool,
 }
 
 /// The part of a window that receives the pointer. Outside it the pointer reaches the windows
@@ -259,6 +296,8 @@ impl<H: Handler> Window<H> {
             (options.tool, WS_EX_TOOLWINDOW),
             (options.no_activate, WS_EX_NOACTIVATE),
             (options.composited, WS_EX_NOREDIRECTIONBITMAP),
+            // Only a layered window lets clicks through to other programs.
+            (options.click_through, WS_EX_TRANSPARENT | WS_EX_LAYERED),
         ] {
             if on {
                 ex_style |= style;
@@ -521,6 +560,13 @@ impl Waker {
         // one that no longer exists.
         unsafe { PostMessageW(Some(HWND(self.0 as *mut _)), WM_WAKE, WPARAM(0), LPARAM(0)) }.is_ok()
     }
+
+    /// Posts [`Event::KeyboardUsed`] to the window.
+    pub(crate) fn key_used(&self, key: KeyUse) {
+        let window = HWND(self.0 as *mut _);
+        // SAFETY: as in `wake`.
+        let _ = unsafe { PostMessageW(Some(window), WM_KEY_USED, WPARAM(key as usize), LPARAM(0)) };
+    }
 }
 
 fn point_from(lparam: LPARAM) -> PointPx {
@@ -602,7 +648,11 @@ unsafe extern "system" fn window_proc<H: Handler>(
         // SAFETY: for WM_SETTINGCHANGE `lparam` is null or a NUL-terminated section name.
         WM_SETTINGCHANGE if unsafe { names_section(lparam, "intl") } => Some(Event::ClockChanged),
         WM_TIMECHANGE => Some(Event::ClockChanged),
-        WM_POWERBROADCAST => Some(Event::PowerChanged),
+        // SAFETY: the message is from Windows, which passes such a structure with a setting.
+        WM_POWERBROADCAST => match unsafe { brightness::told(wparam, lparam) } {
+            Some(percent) => Some(Event::Brightness(percent)),
+            None => Some(Event::PowerChanged),
+        },
         WM_TIMER => Some(Event::Timer(wparam.0)),
         WM_ACTIVATE => {
             // Windows leaves the other window out when it belongs to another process, as
@@ -624,6 +674,7 @@ unsafe extern "system" fn window_proc<H: Handler>(
                 })
             }
         }
+        WM_HOTKEY => volume_keys::pressed(wparam).map(Event::VolumeKey),
         WM_KEYDOWN => Some(Event::Key(wparam.0 as u16)),
         // DefWindowProc below frees what `lparam` leads to.
         WM_INPUT => input::key_use(lparam).map(Event::KeyboardUsed),
@@ -635,8 +686,15 @@ unsafe extern "system" fn window_proc<H: Handler>(
         WM_APPBAR => AppBarNotice::from_message(wparam, lparam).map(Event::AppBar),
         WM_TASKBAR_SHOWN => Some(Event::TaskbarShown),
         WM_FRONT_RESIZED => Some(Event::FrontResized),
+        WM_MINIMIZED => Some(Event::Minimized),
+        // SAFETY: the message is from Windows, which passes null or such a structure.
+        WM_DEVICECHANGE => unsafe { bluetooth::notice(wparam, lparam) }.map(Event::Bluetooth),
+        WM_MENU_OPENED => Some(Event::MenuOpened),
+        WM_WINDOW_SHOWN => Some(Event::WindowShown),
+        WM_FLYOUT_HIDDEN => Some(Event::FlyoutHidden),
         WM_RECYCLE_BIN => Some(Event::RecycleBinChanged),
         WM_WAKE => Some(Event::Wake),
+        WM_KEY_USED => KeyUse::ALL.get(wparam.0).copied().map(Event::KeyboardUsed),
         WM_DRAGGED => Some(Event::FilesDragged),
         WM_ASKED => {
             deliver(state, window, Event::Asked(wparam.0));

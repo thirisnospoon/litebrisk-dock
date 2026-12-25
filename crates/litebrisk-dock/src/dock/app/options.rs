@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 use platform::PointPx;
 use platform::window::WindowRef;
 use store::Look;
+use store::settings::MinimizeAnimation;
 
 use super::Dock;
 use super::area::View;
-use crate::dock::options::{Control, SliderDrag, Steps};
+use crate::dock::options::{Control, Page, SliderDrag, Steps};
 use crate::dock::worker::{Job, Worker};
 
 /// How long the end of the session waits for Task Scheduler's answer.
@@ -39,8 +40,10 @@ impl Dock {
     pub(super) fn set_view(&mut self, window: WindowRef, view: View) {
         if self.notifications.view != view {
             self.notifications.view = view;
+            self.notifications.opening.change();
             self.notifications.hover = None;
             if view == View::Settings {
+                self.notifications.page = Page::default();
                 self.autostart.refused = false;
                 self.ask_autostart(None);
             }
@@ -63,10 +66,17 @@ impl Dock {
             Control::AltTab => u32::from(self.settings.alt_tab),
             Control::DockKeys => u32::from(self.settings.dock_keys),
             Control::LayoutPanel => u32::from(self.settings.layout_panel),
+            Control::Minimize => MinimizeAnimation::ALL
+                .iter()
+                .position(|&one| one == self.settings.minimize_animation)
+                .map_or(0, |at| at as u32),
             Control::Autostart => u32::from(self.autostart.on == Some(true)),
             Control::CheckUpdates => u32::from(self.settings.check_updates),
             Control::IdleUpdates => u32::from(self.settings.idle_updates),
-            Control::Back => 0,
+            Control::VolumePanel => u32::from(self.settings.volume_panel),
+            Control::SoftMenus => u32::from(self.settings.soft_menus),
+            Control::BluetoothCard => u32::from(self.settings.bluetooth_card),
+            Control::Back | Control::Group(_) => 0,
         }
     }
 
@@ -242,17 +252,8 @@ impl Dock {
             Control::Magnification => self.settings.set_magnification(&monitor, value != 0),
             Control::MagnifiedSize => self.settings.set_magnified_size(value),
             Control::BottomMargin => self.settings.set_bottom_margin(value),
-            Control::Back
-            | Control::EveryMonitor
-            | Control::RecycleBin
-            | Control::BatteryPercent
-            | Control::WindowsKey
-            | Control::AltTab
-            | Control::DockKeys
-            | Control::LayoutPanel
-            | Control::Autostart
-            | Control::CheckUpdates
-            | Control::IdleUpdates => {}
+            // The rest are switches, each with a function of its own.
+            _ => {}
         }
     }
 
@@ -268,7 +269,7 @@ impl Dock {
     }
 
     /// A client point's distance from the settings view's left edge, in DIPs.
-    fn along_options(&self, point: PointPx) -> f32 {
+    pub(super) fn along_options(&self, point: PointPx) -> f32 {
         (point.x as f32 - self.overflow_rect().left) / self.geometry.scale
     }
 }

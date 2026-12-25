@@ -4,7 +4,6 @@
 use std::path::PathBuf;
 
 use domain::apps::AppKey;
-use domain::spring::Spring;
 use platform::PointPx;
 use platform::apps::{self, WindowId};
 use platform::compose::RectF;
@@ -18,6 +17,7 @@ use crate::dock::menu::{self, Channel, Command, Level, Row};
 use crate::dock::scene::{Area, MenuLook};
 use crate::dock::status;
 use crate::dock::style;
+use crate::dock::unfold::Unfold;
 use crate::dock::worker::Job;
 
 const VK_RETURN: u16 = 0x0D;
@@ -35,7 +35,7 @@ pub(super) struct Menu {
     /// The item whose app was asked what it offers.
     item: Option<String>,
     open: bool,
-    pub(super) opening: Spring,
+    pub(super) opening: Unfold,
     /// The size, in DIPs.
     size: (f32, f32),
     /// The middle of what it belongs to, in client pixels.
@@ -60,7 +60,7 @@ impl Default for Menu {
             rows: Vec::new(),
             item: None,
             open: false,
-            opening: Spring::new(0.0, style::OVERFLOW_SETTLE),
+            opening: Unfold::default(),
             size: (0.0, 0.0),
             center: 0.0,
             above: 0.0,
@@ -98,7 +98,7 @@ impl Dock {
             previous,
             ..Menu::default()
         };
-        self.menu.opening.set_target(1.0);
+        self.menu.opening.open();
         // Active, the window hears when the user turns elsewhere, and gets the keys.
         self.set_activatable(window, true);
         if !window.activate() {
@@ -192,14 +192,9 @@ impl Dock {
         if self.menu.dragged.take().is_some() {
             window.release_capture();
         }
-        self.menu.opening.set_target(0.0);
+        self.menu.opening.close();
         if refocus {
-            match self.menu.previous {
-                Some(previous) if apps::is_user_window(previous) => apps::activate(previous),
-                // The launchpad keeps the focus it has.
-                _ if self.launchpad_open => {}
-                _ => apps::focus_desktop(),
-            }
+            self.refocus(self.menu.previous);
         }
         // The pointer may have left while the menu was open; if not, its next move tells.
         self.inside = false;
@@ -208,6 +203,16 @@ impl Dock {
         self.set_hover(window, None);
         self.apply_hit_region(window);
         self.dirty = true;
+    }
+
+    /// Gives the focus back to the window that had it.
+    pub(super) fn refocus(&self, previous: Option<WindowId>) {
+        match previous {
+            Some(previous) if apps::is_user_window(previous) => apps::activate(previous),
+            // The launchpad keeps the focus it has.
+            _ if self.launchpad_open => {}
+            _ => apps::focus_desktop(),
+        }
     }
 
     /// Closes a menu that offers power modes: they are for a power source not in use any more.
@@ -250,17 +255,14 @@ impl Dock {
     }
 
     /// Moves the menu for this frame.
-    pub(super) fn place_menu(&self) -> platform::Result<()> {
-        let Some(scene) = &self.scene else {
-            return Ok(());
-        };
+    pub(super) fn place_menu(&mut self) -> platform::Result<()> {
         let rect = self.menu_rect();
-        scene.place_menu(
-            rect.left,
-            rect.top,
-            self.menu.opening.value(),
-            self.geometry.scale,
-        )
+        self.menu.opening.aim(rect);
+        let look = self.menu.opening.look(rect.bottom);
+        let scene = self.scene.as_ref();
+        scene.map_or(Ok(()), |scene| {
+            scene.place_menu(&look, rect, self.geometry.scale)
+        })
     }
 
     /// Draws the menu again if a level in it changed since the last frame.
@@ -569,7 +571,7 @@ impl Dock {
                     self.remove(window, index);
                 }
             }
-            Command::Open(name) => self.launch(name),
+            Command::Open(name) => self.launch(window, name),
             Command::OpenElevated(name) => {
                 self.submit(Job::Launch {
                     name,
@@ -579,7 +581,7 @@ impl Dock {
             Command::Run(link) => self.submit(Job::RunAction(link)),
             Command::Reveal(path) => self.submit(Job::Reveal { path }),
             Command::EmptyBin => self.empty_bin(),
-            Command::Show(target) => apps::activate(target),
+            Command::Show(target) => self.bring(target),
             Command::Close(windows) => self.close_windows(&windows),
             Command::Layout(layout) => self.switch_language(window, target, layout),
             Command::PowerMode(mode) => self.set_power_mode(mode),

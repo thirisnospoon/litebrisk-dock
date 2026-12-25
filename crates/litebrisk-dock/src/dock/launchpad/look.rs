@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use platform::compose::Color;
 
-/// Over the desktop while the wallpaper is read, and behind it.
-pub(super) const BACKDROP: Color = Color::rgba(22, 22, 28, 0.94);
+/// Behind the softened wallpaper, and in its place while that is read. Opaque: the desktop would
+/// show through it as sharp as it is.
+pub(super) const BACKDROP: Color = Color::rgba(22, 22, 28, 1.0);
 /// Space on each side of the grid: a share of the screen's width, and the least.
 pub(super) const SIDE_SHARE: f32 = 0.07;
 pub(super) const SIDE_LEAST: f32 = 40.0;
@@ -47,12 +48,17 @@ pub(super) const DOT: f32 = 7.0;
 pub(super) const DOT_STEP: f32 = 20.0;
 pub(super) const DOT_OPACITY: f32 = 0.32;
 
-/// The button that turns the PC off, in the corner.
-pub(super) const POWER: f32 = 40.0;
-pub(super) const POWER_MARGIN: f32 = 24.0;
+/// The round buttons in the corner: the account, Windows' settings and power.
+pub(super) const CORNER: f32 = 40.0;
+pub(super) const CORNER_MARGIN: f32 = 24.0;
+pub(super) const CORNER_GAP: f32 = 12.0;
+pub(super) const CORNER_GLYPH_SIZE: f32 = 16.0;
+pub(super) const CORNER_OPACITY: f32 = 0.7;
 pub(super) const POWER_GLYPH: &str = "\u{E7E8}";
-pub(super) const POWER_GLYPH_SIZE: f32 = 16.0;
-pub(super) const POWER_OPACITY: f32 = 0.7;
+pub(super) const SETTINGS_GLYPH: &str = "\u{E713}";
+pub(super) const PERSON_GLYPH: &str = "\u{E77B}";
+/// The most room for the title of a menu.
+pub(super) const MENU_TITLE: f32 = 220.0;
 /// What a sum comes to, between the search field and the grid.
 pub(super) const ANSWER_TOP: f32 = 88.0;
 

@@ -277,6 +277,7 @@ impl Broadcasts {
             tool: true,
             no_activate: true,
             composited: false,
+            click_through: false,
         };
         let window = Window::create(options, |_| Ok(Self(Rc::clone(&heard))))
             .map_err(|e| Failure::Broken(format!("cannot listen for broadcasts: {e}")))?;

@@ -3,14 +3,55 @@
 All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.3.0 - 2026-12-25
 
+- A click on the clock opens a calendar of the dock's own, with the month and the events of a day.
+  It shows your calendars from Google, Outlook, iCloud or any other that gives an iCal address: copy
+  the address, then choose "Add the copied address" behind the gear. Windows' notifications are one
+  click further.
+- The calendar can show the weather of a town you choose. It comes from Open-Meteo.com and is off
+  until then.
+- The volume keys and a laptop's brightness keys can show a panel of the dock's own, also over a
+  full-screen film. "Volume and brightness panel" in Dock settings turns it on; it is off by default.
+- Dock settings are shorter: the sizes and Start at sign-in stay in view, the rest folds out under
+  Dock and windows, Keyboard and Updates.
+- Minimized windows shrink into their icon, and come out of it on a click. "Minimize animation" in
+  Dock settings also has Genie, which pours them in along a curve, and Off. Windows' own animation
+  for minimizing and maximizing is off while the dock runs and comes back on Exit. "Show desktop"
+  puts all windows away at once, without it.
+- A program started from the dock or the launchpad grows out of its icon. It follows "Minimize
+  animation" in Dock settings.
+- "Rounded system menus" in Dock settings gives the right-click menus of the desktop, File Explorer and
+  many programs round corners, a little transparency and a soft opening. Their entries work as
+  before. It is off by default.
+- A card in the middle of the screen can show each Bluetooth device that connects, with its name and
+  charge. AirPods rise out of their case, with the charge of each one. When a device disconnects, a
+  card says so, and AirPods go back into the case. "Bluetooth connection card" in Dock settings
+  turns it on; it is off by default.
+- Resting on an app shows its windows with larger pictures, round corners and the app's icon beside
+  the title. The panel glides from one app to the next.
+- The hidden icons, Dock settings, menus and the calendar open and close softly, groups of settings
+  unfold and switches slide.
+- Right click on the launchpad's icon opens Run, Terminal, Task Manager, Settings, Control Panel,
+  Device Manager, Disk Management and other parts of Windows.
+- The menu of File Explorer has your folders, This PC and the drives.
+- Launchpad: the power button's menu has Hibernate when the PC can hibernate and it is turned on.
+- Launchpad: next to the power button are your account, with its settings, Lock and Sign out, and
+  a gear that opens Windows' settings.
+- The dock keeps less memory after the launchpad has closed.
 - The menu of an app shows what the app itself offers on the taskbar, such as a private window or
   a new chat.
 - "Exit" is no longer in the menus of apps, where it ended the dock. "Exit Litebrisk Dock" is in
   the menu of the launchpad's icon.
-- Win+Space can show the keyboard layouts in a panel of the dock's own. "Languages on Win+Space"
-  in Dock settings turns it on; it is off by default.
+- Win+Space can show the keyboard layouts in a panel of the dock's own. "Language panel on
+  Win+Space" in Dock settings turns it on; it is off by default.
+- Fixed: after the hidden icons or Dock settings were closed with the arrow or Esc, typing did not
+  go back to the program in front.
+- Fixed: with the hidden icons, Dock settings or the launchpad open, Alt+Tab, Win+Space and Win+1 to
+  9 went to Windows.
+- Fixed: the first time the launchpad opened, the desktop showed through it for a moment before
+  the softened wallpaper came.
+- Fixed: the "Show desktop" corner to the right of the clock did nothing.
 - Fixed: the dock could stay over a film that a browser or a player made full screen in the window
   it had, or come back on a click on the player's controls.
 - Fixed: letting go of the Windows key after a shortcut such as Win+P or Win+Space opened the

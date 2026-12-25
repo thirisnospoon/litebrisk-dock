@@ -60,6 +60,7 @@ impl Sides {
                 tool: true,
                 no_activate: true,
                 composited: true,
+                click_through: false,
             };
             let id = monitor.id.clone();
             let (common, log) = (common.clone(), Rc::clone(&self.log));
@@ -101,6 +102,10 @@ impl Sides {
                 });
             }
         }
+    }
+
+    pub(super) fn docks(&self) -> impl Iterator<Item = &Window<Dock>> {
+        self.docks.iter().map(|(_, dock)| dock)
     }
 
     /// Where the launchpad's item was clicked, if it was.

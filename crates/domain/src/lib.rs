@@ -1,8 +1,11 @@
 //! The dock's rules without I/O or platform types, so they can be tested on their own.
 
 pub mod apps;
+pub mod arrival;
 pub mod calc;
 pub mod clock;
+pub mod devices;
+pub mod genie;
 pub mod hop;
 pub mod launchpad;
 pub mod magnify;

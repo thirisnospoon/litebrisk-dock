@@ -19,7 +19,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Input::{
-    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RAWKEYBOARD, RID_INPUT,
+    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
     RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEKEYBOARD, RegisterRawInputDevices,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -183,6 +183,10 @@ fn ask_for(hwnd: HWND, layout: KeyboardLayout) -> bool {
 /// Windows sends other programs nothing when the layout changes: not through the shell hook,
 /// a WinEvent or the text services. Every way to change it from the keyboard ends with a key,
 /// so a key is the hint to read the layout again. Of the key itself only [`KeyUse`] is known.
+///
+/// While a window of this process is in front, Windows calls no keyboard hook of a process that
+/// reads raw input. So this and [`TakenKeys`](crate::taken_keys::TakenKeys), which tells the same,
+/// are not to be alive together.
 #[derive(Debug)]
 pub struct KeyWatch(());
 
@@ -229,6 +233,16 @@ pub enum KeyUse {
     OtherUp,
 }
 
+impl KeyUse {
+    /// In the order of their values, as a message carries them.
+    pub(crate) const ALL: [Self; 4] = [
+        Self::WindowsDown,
+        Self::WindowsUp,
+        Self::OtherDown,
+        Self::OtherUp,
+    ];
+}
+
 /// A key code Windows leaves unassigned and no keyboard sends.
 const NO_KEY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 /// Stands in raw input for a part of a longer key sequence, not for a key.
@@ -253,12 +267,15 @@ pub(crate) fn key_use(lparam: LPARAM) -> Option<KeyUse> {
         return None;
     }
     // SAFETY: the type says that the keyboard's member was written.
-    classify(unsafe { &input.data.keyboard })
+    let key = unsafe { &input.data.keyboard };
+    classify(
+        VIRTUAL_KEY(key.VKey),
+        u32::from(key.Flags) & RI_KEY_BREAK != 0,
+    )
 }
 
-fn classify(key: &RAWKEYBOARD) -> Option<KeyUse> {
-    let up = u32::from(key.Flags) & RI_KEY_BREAK != 0;
-    match VIRTUAL_KEY(key.VKey) {
+pub(crate) fn classify(key: VIRTUAL_KEY, up: bool) -> Option<KeyUse> {
+    match key {
         NO_KEY | VIRTUAL_KEY(SEQUENCE_PART) => None,
         VK_LWIN | VK_RWIN if up => Some(KeyUse::WindowsUp),
         VK_LWIN | VK_RWIN => Some(KeyUse::WindowsDown),
@@ -321,20 +338,19 @@ mod tests {
 
     #[test]
     fn only_the_windows_key_is_told_apart() {
-        let used = |key: VIRTUAL_KEY, flags: u32| {
-            classify(&RAWKEYBOARD {
-                VKey: key.0,
-                Flags: flags as u16,
-                ..Default::default()
-            })
-        };
-        // The Windows keys come with a prefix (`RI_KEY_E0`, 2).
-        assert_eq!(used(VK_LWIN, 2), Some(KeyUse::WindowsDown));
-        assert_eq!(used(VK_RWIN, 2 | RI_KEY_BREAK), Some(KeyUse::WindowsUp));
-        assert_eq!(used(VK_SHIFT, 0), Some(KeyUse::OtherDown));
-        assert_eq!(used(VIRTUAL_KEY(0x41), RI_KEY_BREAK), Some(KeyUse::OtherUp));
-        assert_eq!(used(NO_KEY, 0), None);
-        assert_eq!(used(VIRTUAL_KEY(SEQUENCE_PART), 0), None);
+        assert_eq!(classify(VK_LWIN, false), Some(KeyUse::WindowsDown));
+        assert_eq!(classify(VK_RWIN, true), Some(KeyUse::WindowsUp));
+        assert_eq!(classify(VK_SHIFT, false), Some(KeyUse::OtherDown));
+        assert_eq!(classify(VIRTUAL_KEY(0x41), true), Some(KeyUse::OtherUp));
+        assert_eq!(classify(NO_KEY, false), None);
+        assert_eq!(classify(VIRTUAL_KEY(SEQUENCE_PART), false), None);
+    }
+
+    #[test]
+    fn a_message_carries_a_use_by_its_value() {
+        for key in KeyUse::ALL {
+            assert_eq!(KeyUse::ALL.get(key as usize), Some(&key));
+        }
     }
 
     #[test]

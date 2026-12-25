@@ -1,13 +1,18 @@
 //! The dock process: one window and the loop that drives it (ADR 0001).
 
 mod app;
+mod arrivals;
+mod day;
 mod draw;
 mod file_labels;
 mod flyout;
+mod genie;
 mod geometry;
 mod launchpad;
 mod layouts;
+mod level_panel;
 mod menu;
+mod menus;
 mod options;
 mod panel;
 mod previews;
@@ -17,6 +22,7 @@ mod sides;
 mod status;
 mod style;
 mod switcher;
+mod unfold;
 mod worker;
 
 use std::process::ExitCode;
@@ -28,10 +34,15 @@ use platform::window::{Options, Window};
 
 use crate::product;
 use app::{Dock, Spot};
+use arrivals::Arrivals;
+use day::DayPanel;
 use domain::switching::Command;
+use genie::Genie;
 use launchpad::Launchpad;
 pub(crate) use launchpad::{ICONS, run_icons};
 use layouts::LayoutPanel;
+use level_panel::LevelPanel;
+use menus::SystemMenus;
 use sides::Sides;
 use switcher::Switcher;
 
@@ -46,6 +57,11 @@ pub(crate) fn run(beside: bool) -> ExitCode {
     let mut launchpad = Launchpad::new(Rc::clone(&log));
     let mut switcher = Switcher::new(Rc::clone(&log));
     let mut layouts = LayoutPanel::new(Rc::clone(&log));
+    let mut levels = LevelPanel::new(Rc::clone(&log));
+    let mut day = DayPanel::new(Rc::clone(&log));
+    let mut genie = Genie::new(Rc::clone(&log));
+    let mut menus = SystemMenus::new(Rc::clone(&log));
+    let mut arrivals = Arrivals::new(Rc::clone(&log));
     let mut sides = Sides::new(Rc::clone(&log));
     let options = Options {
         class: product::DOCK_CLASS,
@@ -54,6 +70,7 @@ pub(crate) fn run(beside: bool) -> ExitCode {
         tool: true,
         no_activate: true,
         composited: true,
+        click_through: false,
     };
     let window = match Window::create(options, |window| Dock::new(window, data, log)) {
         Ok(window) => window,
@@ -80,11 +97,21 @@ pub(crate) fn run(beside: bool) -> ExitCode {
         drew |= run_launchpad(&window, &sides, &mut launchpad);
         drew |= run_switcher(&window, &mut switcher);
         drew |= run_layouts(&window, &mut layouts);
+        drew |= run_levels(&window, &mut levels);
+        drew |= run_day(&window, &mut day);
+        drew |= run_genie(&window, &sides, &mut genie);
+        drew |= run_arrivals(&window, &mut arrivals);
+        drew |= menus.frame(window.with(|dock, _| dock.take_menus()).flatten());
         window.with(Dock::arrive_when_ready);
         if drew {
             event_loop::wait_for_frame(FRAME_LIMIT);
         }
     };
+    drop(menus);
+    drop(arrivals);
+    drop(genie);
+    drop(day);
+    drop(levels);
     drop(layouts);
     drop(switcher);
     drop(launchpad);
@@ -96,6 +123,9 @@ pub(crate) fn run(beside: bool) -> ExitCode {
 /// Opens or closes the launchpad when its item was clicked, and makes its frame. Returns
 /// whether it drew.
 fn run_launchpad(window: &Window<Dock>, sides: &Sides, launchpad: &mut Launchpad) -> bool {
+    if let Some(monitor) = window.with(|dock, _| dock.take_backdrop_due()).flatten() {
+        launchpad.prepare(monitor);
+    }
     let spot: Option<Spot> = window
         .with(|dock, _| dock.take_launchpad_click())
         .flatten()
@@ -116,6 +146,61 @@ fn run_launchpad(window: &Window<Dock>, sides: &Sides, launchpad: &mut Launchpad
     drew
 }
 
+/// Opens or closes the calendar when the clock was clicked, and makes its frame. Returns
+/// whether it drew.
+fn run_day(window: &Window<Dock>, day: &mut DayPanel) -> bool {
+    if let Some(click) = window.with(|dock, _| dock.take_clock_click()).flatten() {
+        day.toggle(click);
+    }
+    let (drew, wishes) = day.frame();
+    for wish in wishes {
+        window.with(|dock, window| dock.grant(window, wish));
+    }
+    drew
+}
+
+/// Moves windows into their icons and out of them, on the monitor they are on. Returns
+/// whether it drew.
+fn run_genie(window: &Window<Dock>, sides: &Sides, genie: &mut Genie) -> bool {
+    let docks = || std::iter::once(window).chain(sides.docks());
+    let motions: Vec<_> = docks()
+        .filter_map(|dock| dock.with(|dock, _| dock.take_motions()))
+        .flatten()
+        .collect();
+    let Some(style) = window.with(|dock, _| dock.minimize_style()).flatten() else {
+        return genie.frame();
+    };
+    for (on, opened) in docks().filter_map(|dock| dock.with(|dock, on| (on, dock.take_opened()))) {
+        for (concealed, icon) in opened {
+            genie.open(concealed, style, icon, on);
+        }
+    }
+    for motion in motions {
+        let at = genie.place_of(motion).map(|place| place.center());
+        let found = docks().find_map(|dock| {
+            dock.with(|dock, on| {
+                let here = at.is_some_and(|at| dock.is_on_monitor_of(at));
+                Some((dock.icon_place(motion.window()).filter(|_| here)?, on))
+            })
+            .flatten()
+        });
+        let (icon, on) = found.map_or((None, window.as_ref()), |(icon, on)| (Some(icon), on));
+        genie.start(motion, style, icon, on);
+    }
+    genie.frame()
+}
+
+/// Looks up devices that connected and makes the frame of their card. Returns whether it drew.
+fn run_arrivals(window: &Window<Dock>, arrivals: &mut Arrivals) -> bool {
+    let (heard, monitor) = window
+        .with(|dock, _| (dock.take_connections(), dock.card_monitor()))
+        .unwrap_or_default();
+    if !heard.is_empty() {
+        arrivals.hear(heard, &window.as_ref().waker());
+    }
+    arrivals.frame(monitor)
+}
+
 /// Turns to other keyboard layouts and makes the frame of their panel. Returns whether it drew.
 fn run_layouts(window: &Window<Dock>, layouts: &mut LayoutPanel) -> bool {
     let turns = window.with(|dock, _| dock.take_layout_turns());
@@ -127,6 +212,15 @@ fn run_layouts(window: &Window<Dock>, layouts: &mut LayoutPanel) -> bool {
         }
     }
     layouts.frame()
+}
+
+/// Shows the level a key has set and makes the frame of its panel. Returns whether it drew.
+fn run_levels(window: &Window<Dock>, panel: &mut LevelPanel) -> bool {
+    if let Some((shown, monitor, bottom)) = window.with(|dock, _| dock.take_level_shown()).flatten()
+    {
+        panel.show(shown, monitor, bottom);
+    }
+    panel.frame()
 }
 
 /// Passes Alt+Tab on to the switcher and makes its frame. Returns whether it drew.

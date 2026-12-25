@@ -4,6 +4,7 @@
 
 mod changeover;
 mod dock;
+mod minimizing;
 mod product;
 mod supervisor;
 mod taskbar;

@@ -51,7 +51,7 @@ pub(super) struct Badge {
 impl Default for Badge {
     fn default() -> Self {
         Self {
-            opening: Spring::new(0.0, style::OVERFLOW_SETTLE),
+            opening: Spring::new(0.0, style::LABEL_SETTLE),
             size: (0.0, 0.0),
         }
     }

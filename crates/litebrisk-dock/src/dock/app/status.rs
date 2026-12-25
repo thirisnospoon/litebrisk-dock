@@ -4,9 +4,11 @@ use platform::network::Network;
 use platform::power::{self, Battery, KeepAwake, PowerMode, PowerWatch};
 use platform::signal::Signal;
 use platform::sound::{SourceVolume, Volume};
+use platform::volume_keys::VolumeKey;
 use platform::window::WindowRef;
 
 use super::Dock;
+use crate::dock::level_panel::Shown;
 use crate::dock::menu::{Channel, Command, Level, Row};
 use crate::dock::panel::Part;
 use crate::dock::status::{self, Charge, Known, Sign};
@@ -31,6 +33,8 @@ pub(super) struct Status {
     battery: Option<Battery>,
     charge: Option<Charge>,
     sound: Known<Volume>,
+    /// A volume key was pressed, and the answer is for the panel.
+    volume_pressed: bool,
     network: Known<Network>,
     /// Raised when the sound or the network may have changed; `None` until they are watched.
     signals: Option<(Signal, Signal)>,
@@ -173,6 +177,11 @@ impl Dock {
             self.relayout(window);
             self.refresh_tip(window);
         }
+        if std::mem::take(&mut self.notifications.status.volume_pressed)
+            && let Known::Is(volume) = self.notifications.status.sound
+        {
+            self.show_key_level(Shown::Sound(volume));
+        }
     }
 
     pub(super) fn network_answered(
@@ -206,6 +215,17 @@ impl Dock {
             self.show_tip_now(window);
             self.change_sound(SoundChange::Volume(-(turn as f32) / NOTCH * VOLUME_STEP));
         }
+    }
+
+    /// A volume key does what it does without the dock, and the panel shows it.
+    pub(super) fn press_volume(&mut self, key: VolumeKey) {
+        let muted = matches!(self.notifications.status.sound, Known::Is(volume) if volume.muted);
+        self.notifications.status.volume_pressed = true;
+        self.change_sound(match key {
+            VolumeKey::Up => SoundChange::Volume(VOLUME_STEP),
+            VolumeKey::Down => SoundChange::Volume(-VOLUME_STEP),
+            VolumeKey::Mute => SoundChange::Muted(!muted),
+        });
     }
 
     pub(super) fn mute(&self, muted: bool) {

@@ -84,8 +84,12 @@ no wakeups.
 - **Launching** goes through the same path as a pinned item (`ShellExecuteExW` on
   `shell:AppsFolder\<id>`).
 
-- **Power**: a button at the bottom right opens a menu with Lock, Sleep, Sign out, Restart and
-  Shut down. Programs with unsaved work can stop the last three, as from the Start menu.
+- **Corner**: three round buttons at the bottom right. The user's picture opens a menu with the
+  name, Account settings, Lock and Sign out; the gear opens Windows' settings; the power button
+  opens a menu with Sleep, Hibernate where the PC can, Restart and Shut down. Programs with
+  unsaved work can stop signing out, restarting and shutting down, as from the Start menu. The
+  picture is the file Windows itself shows on the sign-in screen, read when the launchpad opens;
+  without one there is a letter.
 
 The search also finds files and settings and works out sums (ADR 0015).
 

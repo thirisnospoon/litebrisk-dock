@@ -51,6 +51,22 @@ fn mix(from: f32, to: f32, amount: f32) -> f32 {
     from + (to - from) * amount
 }
 
+/// A picture cut to the circle that fits it.
+pub(super) fn round(mut pixels: Pixels) -> Pixels {
+    let (width, height) = (pixels.width as f32, pixels.height as f32);
+    let edge = width.min(height);
+    let (left, top) = ((width - edge) / 2.0, (height - edge) / 2.0);
+    for (at, pixel) in pixels.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (at as u32 % pixels.width, at as u32 / pixels.width);
+        let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+        let cover = coverage(x, y, left, top, edge, edge / 2.0);
+        for channel in pixel {
+            *channel = (f32::from(*channel) * cover).round() as u8;
+        }
+    }
+    pixels
+}
+
 /// The wallpaper blurred and darkened, so names read over it.
 pub(super) fn soften(mut pixels: Pixels) -> Pixels {
     /// What is left of the picture's light.

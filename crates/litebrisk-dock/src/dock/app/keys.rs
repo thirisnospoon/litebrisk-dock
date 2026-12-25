@@ -59,9 +59,9 @@ impl Dock {
                     return;
                 };
                 if another {
-                    self.open_another(Some(index));
+                    self.open_another(window, Some(index));
                 } else {
-                    self.open(index);
+                    self.open(window, index);
                 }
             }
             Shortcut::Focus => match self.keyed.as_ref().map(|keyed| keyed.stop) {
@@ -229,7 +229,7 @@ impl Dock {
             Stop::Item(index) => {
                 let previous = self.leave_keys(window, false);
                 match button {
-                    Button::Left => self.open(index),
+                    Button::Left => self.open(window, index),
                     Button::Right => {
                         self.show_item_menu(window, Some(index), 0.0);
                         self.menu_from_keys(previous);

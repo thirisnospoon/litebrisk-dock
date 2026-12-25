@@ -10,6 +10,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use domain::launchpad::{MAX_APPS, Order, rank};
+use platform::account::{self, Account};
 use platform::files::{self, Files};
 use platform::shell::{self, Apartment, Pixels, Program};
 use platform::window::Waker;
@@ -28,6 +29,8 @@ pub(super) enum Job {
     Programs,
     /// The backdrop for the monitor with this id.
     Backdrop(String),
+    /// The user's account, with a picture of this size.
+    Account(u32),
     /// The user's files whose names answer this, in lower case. The first search walks their
     /// folders, and what it found lasts as long as the window.
     Files(String),
@@ -54,7 +57,10 @@ pub(super) enum Done {
     Cache(store::Result<Option<Cache>>),
     Programs(platform::Result<Vec<Program>>),
     Backdrop(platform::Result<Option<Pixels>>),
+    Account(platform::Result<Account>),
     Icon(Key, Option<Pixels>),
+    /// Why no icon can be loaded.
+    NoIcons(String),
     Files {
         query: String,
         found: Vec<FoundFile>,
@@ -80,12 +86,20 @@ impl Worker {
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (outbox, done) = mpsc::channel::<Done>();
         let icons = {
+            let (trouble, trouble_waker) = (outbox.clone(), waker.clone());
             let (outbox, waker) = (outbox.clone(), waker.clone());
-            loader::start(false, move |(key, icon)| {
-                // Nobody listens once the window is closed.
-                let _ = outbox.send(Done::Icon(key, icon));
-                waker.wake();
-            })?
+            // Nobody listens once the window is closed.
+            loader::start(
+                false,
+                move |(key, icon)| {
+                    let _ = outbox.send(Done::Icon(key, icon));
+                    waker.wake();
+                },
+                move |error| {
+                    let _ = trouble.send(Done::NoIcons(error));
+                    trouble_waker.wake();
+                },
+            )?
         };
         let closed = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&closed);
@@ -129,9 +143,11 @@ fn run(job: Job, files: &mut Option<Files>, stopped: &AtomicBool) -> Done {
         Job::Order(path) => load(&path),
         Job::Cache(path) => Done::Cache(Cache::load(&path)),
         Job::Programs => Done::Programs(shell::programs(MAX_APPS).map(sorted)),
-        Job::Backdrop(monitor) => {
-            Done::Backdrop(shell::wallpaper(&monitor).map(|picture| picture.map(picture::soften)))
-        }
+        Job::Backdrop(monitor) => Done::Backdrop(backdrop(&monitor)),
+        Job::Account(size) => Done::Account(account::current(size).map(|account| Account {
+            picture: account.picture.map(picture::round),
+            ..account
+        })),
         Job::Files(query) => {
             let files = files.get_or_insert_with(|| {
                 files::walk(&files::places(), || stopped.load(Ordering::Relaxed))
@@ -142,6 +158,26 @@ fn run(job: Job, files: &mut Option<Files>, stopped: &AtomicBool) -> Done {
             }
         }
     }
+}
+
+/// The softened wallpaper of a monitor; `None` when its desktop is a plain colour.
+fn backdrop(monitor: &str) -> platform::Result<Option<Pixels>> {
+    Ok(shell::wallpaper(monitor)?.map(picture::soften))
+}
+
+/// Makes the backdrop on a thread of its own, before the launchpad opens for the first time.
+pub(super) fn prepare_backdrop(monitor: String) -> std::io::Result<Receiver<Pixels>> {
+    let (sender, ready) = mpsc::channel();
+    thread::Builder::new()
+        .name("backdrop".into())
+        .spawn(move || {
+            let _apartment = Apartment::enter();
+            // Without one the launchpad asks again as it opens, and says what is wrong.
+            if let Ok(Some(pixels)) = backdrop(&monitor) {
+                let _ = sender.send(pixels);
+            }
+        })?;
+    Ok(ready)
 }
 
 /// The best answers among the files, the last changed first among equals.

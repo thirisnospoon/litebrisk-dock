@@ -45,6 +45,9 @@ pub const MAX_PLACES: usize = 128;
 /// An AppUserModelID has 128 characters at most, and a path rarely more than a few hundred.
 const MAX_APP_NAME: usize = 1024;
 
+/// The longest name of a town kept.
+const MAX_TOWN: usize = 200;
+
 /// Longer than any version.
 const MAX_VERSION: usize = 64;
 
@@ -53,6 +56,14 @@ const MAX_VERSION: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Pin(pub String);
+
+/// Where the weather is shown for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Town {
+    pub name: String,
+    pub latitude: f64,
+    pub longitude: f64,
+}
 
 /// Where an app that is not pinned goes when it runs.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -66,7 +77,23 @@ pub struct Place {
     pub after: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MinimizeAnimation {
+    /// Shrunk in its own proportions.
+    #[default]
+    Shrink,
+    /// Poured into the icon along a curve.
+    Genie,
+    /// Windows' own animation, towards the place of the hidden taskbar.
+    Off,
+}
+
+impl MinimizeAnimation {
+    pub const ALL: [Self; 3] = [Self::Shrink, Self::Genie, Self::Off];
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub pins: Vec<Pin>,
@@ -97,10 +124,21 @@ pub struct Settings {
     /// Whether the dock shows its own panel of keyboard layouts for Win+Space instead of
     /// Windows'.
     pub layout_panel: bool,
+    /// Whether the volume keys show the dock's own panel instead of Windows'.
+    pub volume_panel: bool,
+    /// How windows go into their icons as they are minimized.
+    pub minimize_animation: MinimizeAnimation,
+    /// Whether the menus Windows draws for other programs get round corners and open softly.
+    pub soft_menus: bool,
+    /// Whether a card shows each Bluetooth device that connects.
+    pub bluetooth_card: bool,
     /// Whether the dock looks for a newer version once a day.
     pub check_updates: bool,
     /// Whether it installs one by itself while nobody uses the PC.
     pub idle_updates: bool,
+    /// The town whose weather the calendar shows; while there is none, nothing is asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weather: Option<Town>,
     /// The version not to offer: the user skipped it, or it failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_update: Option<String>,
@@ -153,8 +191,13 @@ impl Default for Settings {
             alt_tab: false,
             dock_keys: false,
             layout_panel: false,
+            volume_panel: false,
+            minimize_animation: MinimizeAnimation::Shrink,
+            soft_menus: false,
+            bluetooth_card: false,
             check_updates: false,
             idle_updates: false,
+            weather: None,
             skip_update: None,
             monitor: None,
             monitors: BTreeMap::new(),
@@ -256,6 +299,12 @@ impl Settings {
                     .all(|name| name.as_ref().is_none_or(|name| name.len() <= MAX_APP_NAME))
         });
         self.places.truncate(MAX_PLACES);
+        self.weather = self.weather.take().filter(|town| {
+            !town.name.trim().is_empty()
+                && town.name.len() <= MAX_TOWN
+                && town.latitude.abs() <= 90.0
+                && town.longitude.abs() <= 180.0
+        });
         self.icon_size = clamp_icon_size(self.icon_size);
         self.magnified_size = clamp(self.magnified_size, &MAGNIFIED_SIZES);
         self.bottom_margin = clamp(self.bottom_margin, &BOTTOM_MARGINS);
@@ -345,8 +394,17 @@ mod tests {
             alt_tab: true,
             dock_keys: true,
             layout_panel: true,
+            volume_panel: true,
+            minimize_animation: MinimizeAnimation::Genie,
+            soft_menus: true,
+            bluetooth_card: true,
             check_updates: true,
             idle_updates: true,
+            weather: Some(Town {
+                name: "Berlin".into(),
+                latitude: 52.52,
+                longitude: 13.41,
+            }),
             skip_update: Some("0.2.0".into()),
             monitor: Some(r"\\?\DISPLAY#A".into()),
             monitors: BTreeMap::from([(

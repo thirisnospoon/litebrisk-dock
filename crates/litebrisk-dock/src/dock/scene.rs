@@ -5,8 +5,13 @@
 //! scene holds nothing the dock cannot rebuild, so after a lost device it is dropped and made
 //! again.
 
+use std::cell::Cell;
+use std::time::Duration;
+
 use domain::magnify::Layout;
+use platform::apps::WindowId;
 use platform::compose::{Canvas, Color, Compositor, Image, Layer, Paint, RectF, Transform};
+use platform::live_layer::LiveLayer;
 use platform::shell::Pixels;
 use platform::taskband::{Marks, ProgressState};
 use platform::text::Text;
@@ -17,8 +22,9 @@ use super::geometry::Geometry;
 use super::menu::{self, Row};
 use super::options::{self, Control};
 use super::panel::{Grid, Part, Slot};
-use super::previews::Card;
+use super::previews::{self, Card};
 use super::style;
+use super::unfold::{self, Look};
 
 pub(crate) struct Scene {
     compositor: Compositor,
@@ -28,9 +34,13 @@ pub(crate) struct Scene {
     panel: PanelLayers,
     overflow: Popup,
     menu: Popup,
-    /// The windows of the app under the pointer. The compositor draws their pictures above
-    /// everything here.
+    /// The switches and choices of the settings that show.
+    switches: Vec<(Control, Switch)>,
+    /// The windows of the app under the pointer.
     previews: Popup,
+    pictures: Vec<LiveLayer>,
+    /// The button that closes each window, and what lights it up.
+    closes: Vec<(Layer, Layer)>,
     /// Says that letting the dragged icon go removes it.
     badge: Popup,
     /// Names what the pointer is on.
@@ -61,10 +71,19 @@ struct PanelLayers {
 struct Popup {
     root: Layer,
     background: Layer,
+    /// Holds the highlight and the content.
+    inside: Layer,
     highlight: Layer,
     content: Layer,
     /// The size the background was drawn at, in pixels.
-    drawn: (u32, u32),
+    drawn: Cell<(u32, u32)>,
+}
+
+/// Which edge of a popup its content keeps to while the popup changes its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    Top,
+    Bottom,
 }
 
 /// Which highlight a rectangle is for.
@@ -135,18 +154,12 @@ pub(crate) enum OverflowLook<'a> {
     },
 }
 
-impl OverflowLook<'_> {
-    /// The size, in DIPs.
-    pub(crate) fn size(&self) -> (f32, f32) {
-        match self {
-            Self::Icons { grid, .. } => (grid.width, grid.height),
-            Self::Settings { .. } => (options::WIDTH, options::height()),
-        }
-    }
-}
-
 /// One setting as shown.
 pub(crate) struct OptionLook<'a> {
+    /// The row's top and bottom edges, in DIPs.
+    pub(crate) span: (f32, f32),
+    /// Where its label and what is under it begin and end, in DIPs.
+    pub(crate) extent: (f32, f32),
     pub(crate) control: Control,
     pub(crate) label: &'a Text,
     pub(crate) state: OptionState<'a>,
@@ -157,7 +170,78 @@ pub(crate) struct OptionLook<'a> {
 pub(crate) enum OptionState<'a> {
     /// How far along the track, from 0 to 1, and the value as text.
     Slider(f32, &'a Text),
-    Toggle(bool),
+    /// How far on it is, from 0 to 1.
+    Toggle(f32),
+    /// The names to choose from, left to right, and the place of the chosen one, between two
+    /// while it changes.
+    Choice(&'a [Text], f32),
+    /// The arrow that says which way a group folds.
+    Group(&'a Text),
+}
+
+/// The parts of a setting that move when it changes, in pixels.
+enum Switch {
+    Toggle {
+        /// The track while it is on, over that while it is off.
+        track: Layer,
+        knob: Layer,
+        /// The knob while it is on, over that while it is off.
+        dark: Layer,
+        /// The knob's place while it is off, and how far it goes from there.
+        at: (f32, f32),
+        way: f32,
+    },
+    Choice {
+        field: Layer,
+        /// The names in the color for the raised field, cut off at its edges.
+        names: Layer,
+        at: (f32, f32),
+        /// The width of one, and the height.
+        size: (f32, f32),
+    },
+}
+
+impl Switch {
+    fn place(&self, value: f32) -> platform::Result<()> {
+        match self {
+            Self::Toggle {
+                track,
+                knob,
+                dark,
+                at,
+                way,
+            } => {
+                track.set_opacity(value)?;
+                dark.set_opacity(value)?;
+                knob.set_transform(Transform::translate(at.0 + way * value, at.1))
+            }
+            Self::Choice {
+                field,
+                names,
+                at,
+                size,
+            } => {
+                let left = size.0 * value;
+                field.set_transform(Transform::translate(at.0 + left, at.1))?;
+                names.set_clip(Some(RectF {
+                    left,
+                    top: 0.0,
+                    right: left + size.0,
+                    bottom: size.1,
+                }))
+            }
+        }
+    }
+}
+
+/// What the previews of an app's windows show.
+pub(crate) struct PreviewsLook<'a> {
+    pub(crate) cards: &'a [Card],
+    /// Of each card, its window and title.
+    pub(crate) windows: &'a [WindowId],
+    pub(crate) titles: &'a [Option<Text>],
+    pub(crate) icon: Option<&'a Pixels>,
+    pub(crate) close: Option<&'a Text>,
 }
 
 /// What a menu shows.
@@ -247,7 +331,10 @@ impl Scene {
             panel,
             overflow,
             menu,
+            switches: Vec::new(),
             previews,
+            pictures: Vec::new(),
+            closes: Vec::new(),
             badge,
             tip,
             ghost,
@@ -683,8 +770,8 @@ impl Scene {
         look: &OverflowLook<'_>,
     ) -> platform::Result<()> {
         let scale = geometry.scale;
-        self.overflow.resize(&self.compositor, look.size(), scale)?;
         self.overflow.content.clear()?;
+        self.switches.clear();
         match look {
             OverflowLook::Icons {
                 grid,
@@ -693,9 +780,9 @@ impl Scene {
                 gear,
                 footer,
             } => self.draw_icons(grid, tray, hint, gear, footer, scale),
-            OverflowLook::Settings { back, title, rows } => {
-                self.draw_settings(back, title, rows, scale)
-            }
+            OverflowLook::Settings {
+                back, title, rows, ..
+            } => self.draw_settings(back, title, rows, scale),
         }
     }
 
@@ -747,17 +834,15 @@ impl Scene {
     }
 
     fn draw_settings(
-        &self,
+        &mut self,
         back: &Text,
         title: &Text,
         rows: &[OptionLook<'_>],
         scale: f32,
     ) -> platform::Result<()> {
-        let parent = &self.overflow.content;
-        let (left, right) = options::content();
-        let (left, right) = (left * scale, right * scale);
-        let (top, bottom) = Control::Back.span();
-        let middle = (top + bottom) / 2.0 * scale;
+        let parent = &self.overflow.content.clone();
+        let left = options::content().0 * scale;
+        let middle = options::HEADER_MIDDLE * scale;
         let back = self.text_image(&[(back, style::TEXT_COLOR)])?;
         let title = self.text_image(&[(title, style::TEXT_COLOR)])?;
         self.place(parent, &back, left, middle - back.height() as f32 / 2.0)?;
@@ -775,7 +860,8 @@ impl Scene {
                 style::DISABLED_OPACITY
             })?;
             parent.add(&layer)?;
-            let (top, bottom) = row.control.span();
+            let (top, bottom) = row.span;
+            let (left, right) = (row.extent.0 * scale, row.extent.1 * scale);
             let label = self.text_image(&[(row.label, style::TEXT_COLOR)])?;
             match row.state {
                 OptionState::Slider(fraction, value) => {
@@ -797,23 +883,85 @@ impl Scene {
                         scale,
                     )?;
                 }
+                OptionState::Choice(names, chosen) => {
+                    let line = (top + options::LABEL_LINE / 2.0) * scale;
+                    self.place(&layer, &label, left, line - label.height() as f32 / 2.0)?;
+                    let middle = (top + options::TRACK_CENTER) * scale;
+                    let switch = self.draw_choice(&layer, (left, right), middle, names, scale)?;
+                    switch.place(chosen)?;
+                    self.switches.push((row.control, switch));
+                }
+                OptionState::Group(arrow) => {
+                    let middle = (top + bottom) / 2.0 * scale;
+                    self.place(&layer, &label, left, middle - label.height() as f32 / 2.0)?;
+                    let arrow = self.text_image(&[(arrow, style::DAY_COLOR)])?;
+                    self.place(
+                        &layer,
+                        &arrow,
+                        right - arrow.width() as f32,
+                        middle - arrow.height() as f32 / 2.0,
+                    )?;
+                }
                 OptionState::Toggle(on) => {
                     let middle = (top + bottom) / 2.0 * scale;
                     self.place(&layer, &label, left, middle - label.height() as f32 / 2.0)?;
                     let width = (options::TOGGLE_WIDTH * scale).round();
                     let height = (options::TOGGLE_HEIGHT * scale).round();
-                    self.draw_toggle(
-                        &layer,
-                        right - width,
-                        middle - height / 2.0,
-                        width,
-                        height,
-                        on,
-                    )?;
+                    let at = ((right - width).round(), (middle - height / 2.0).round());
+                    let switch = self.draw_toggle(&layer, at, width, height)?;
+                    switch.place(on)?;
+                    self.switches.push((row.control, switch));
                 }
             }
         }
         Ok(())
+    }
+
+    /// Moves the switches of the settings that show to where `value` says.
+    pub(crate) fn place_switches(&self, value: impl Fn(Control) -> f32) -> platform::Result<()> {
+        self.switches
+            .iter()
+            .try_for_each(|(control, switch)| switch.place(value(*control)))
+    }
+
+    /// `names` side by side between `left` and `right`, centred on `y`, with a raised field for
+    /// the chosen one.
+    fn draw_choice(
+        &self,
+        parent: &Layer,
+        (left, right): (f32, f32),
+        y: f32,
+        names: &[Text],
+        scale: f32,
+    ) -> platform::Result<Switch> {
+        let height = (options::CHOICE_HEIGHT * scale).round();
+        let at = (left.round(), (y - height / 2.0).round());
+        let radius = style::HIGHLIGHT_RADIUS * scale;
+        let width = (right - left).round();
+        let field = rounded(&self.compositor, width, height, radius, style::BUTTON_FILL)?;
+        self.place(parent, &field, at.0, at.1)?;
+        let each = width / names.len().max(1) as f32;
+        let layer = || self.compositor.create_layer();
+        let (light, raised, dark) = (layer()?, layer()?, layer()?);
+        let field = rounded(&self.compositor, each, height, radius, style::VALUE_FILL)?;
+        raised.set_image(Some(&field))?;
+        for (layer, color) in [(&light, style::TEXT_COLOR), (&dark, style::KNOB_ON_FILL)] {
+            layer.set_transform(Transform::translate(at.0, at.1))?;
+            for (index, name) in names.iter().enumerate() {
+                let name = self.text_image(&[(name, color)])?;
+                let x = each * index as f32 + (each - name.width() as f32) / 2.0;
+                self.place(layer, &name, x, (height - name.height() as f32) / 2.0)?;
+            }
+        }
+        for layer in [&light, &raised, &dark] {
+            parent.add(layer)?;
+        }
+        Ok(Switch::Choice {
+            field: raised,
+            names: dark,
+            at,
+            size: (each, height),
+        })
     }
 
     /// A track from `left` to `right` centred on `y`, filled up to `fraction`, with its knob.
@@ -859,33 +1007,36 @@ impl Scene {
         self.place(parent, &knob, at - thumb / 2.0, y - thumb / 2.0)
     }
 
-    /// A switch `width` by `height` at (`left`, `top`); the knob is right and the track
-    /// light while it is on, so the state does not rest on colour alone.
+    /// A switch `width` by `height`; the knob is right and the track light while it is on, so
+    /// the state does not rest on colour alone.
     fn draw_toggle(
         &self,
         parent: &Layer,
-        left: f32,
-        top: f32,
+        (left, top): (f32, f32),
         width: f32,
         height: f32,
-        on: bool,
-    ) -> platform::Result<()> {
-        let (track, knob_fill) = if on {
-            (style::VALUE_FILL, style::KNOB_ON_FILL)
-        } else {
-            (style::TRACK_FILL, style::KNOB_FILL)
-        };
-        let pill = rounded(&self.compositor, width, height, height / 2.0, track)?;
-        self.place(parent, &pill, left, top)?;
+    ) -> platform::Result<Switch> {
         let inset = (3.0 * height / options::TOGGLE_HEIGHT).round();
-        let knob = height - 2.0 * inset;
-        let knob_image = rounded(&self.compositor, knob, knob, knob / 2.0, knob_fill)?;
-        let x = if on {
-            left + width - inset - knob
-        } else {
-            left + inset
-        };
-        self.place(parent, &knob_image, x, top + inset)
+        let edge = height - 2.0 * inset;
+        let pill = |color| rounded(&self.compositor, width, height, height / 2.0, color);
+        let disc = |color| rounded(&self.compositor, edge, edge, edge / 2.0, color);
+        self.place(parent, &pill(style::TRACK_FILL)?, left, top)?;
+        let layer = || self.compositor.create_layer();
+        let (track, knob, dark) = (layer()?, layer()?, layer()?);
+        track.set_image(Some(&pill(style::VALUE_FILL)?))?;
+        track.set_transform(Transform::translate(left, top))?;
+        knob.set_image(Some(&disc(style::KNOB_FILL)?))?;
+        dark.set_image(Some(&disc(style::KNOB_ON_FILL)?))?;
+        knob.add(&dark)?;
+        parent.add(&track)?;
+        parent.add(&knob)?;
+        Ok(Switch::Toggle {
+            track,
+            knob,
+            dark,
+            at: (left + inset, top + inset),
+            way: width - 2.0 * inset - edge,
+        })
     }
 
     /// Adds a layer showing `image` with its top-left corner at (`x`, `y`), on whole pixels
@@ -912,21 +1063,19 @@ impl Scene {
         )
     }
 
-    /// Places the hidden icons with their top-left corner at (`left`, `top`), `open` from 0
-    /// (closed, invisible) to 1: they fade in and rise into place.
+    /// Shows the hidden icons or the settings as `look` says; they belong in `to`.
     pub(crate) fn place_overflow(
         &self,
-        left: f32,
-        top: f32,
-        open: f32,
+        look: &Look,
+        to: RectF,
         scale: f32,
     ) -> platform::Result<()> {
-        self.overflow.place(left, top, open, scale)
+        self.overflow
+            .turn(&self.compositor, look, to, Hold::Top, scale)
     }
 
     /// Draws a menu's rows, and its background when its size changed.
     pub(crate) fn set_menu(&mut self, look: &MenuLook<'_>, scale: f32) -> platform::Result<()> {
-        self.menu.resize(&self.compositor, look.size, scale)?;
         self.menu.content.clear()?;
         let parent = &self.menu.content;
         let (marks, labels) = menu::columns(look.rows);
@@ -1018,54 +1167,157 @@ impl Scene {
         )
     }
 
-    /// Places the menu, as `place_overflow` does the hidden icons.
-    pub(crate) fn place_menu(
-        &self,
-        left: f32,
-        top: f32,
-        open: f32,
-        scale: f32,
-    ) -> platform::Result<()> {
-        self.menu.place(left, top, open, scale)
+    /// Shows the menu, as `place_overflow` does the hidden icons. Rows are added at its top.
+    pub(crate) fn place_menu(&self, look: &Look, to: RectF, scale: f32) -> platform::Result<()> {
+        self.menu
+            .turn(&self.compositor, look, to, Hold::Bottom, scale)
     }
 
-    /// Draws the frame around the windows' pictures: a title and a close sign for each card.
+    /// Draws a card for each window. Returns why a window has no live picture, if one has none:
+    /// it shows the app's icon.
     pub(crate) fn set_previews(
         &mut self,
-        size: (f32, f32),
-        cards: &[Card],
-        titles: &[Option<Text>],
-        close: Option<&Text>,
+        window: WindowRef,
+        look: &PreviewsLook<'_>,
         scale: f32,
-    ) -> platform::Result<()> {
-        self.previews.resize(&self.compositor, size, scale)?;
-        self.previews.content.clear()?;
-        let parent = &self.previews.content;
-        for (card, title) in cards.iter().zip(titles) {
+    ) -> platform::Result<Option<platform::Error>> {
+        self.clear_previews()?;
+        let mut missing = None;
+        for ((card, title), &id) in look.cards.iter().zip(look.titles).zip(look.windows) {
+            if let Err(error) = self.draw_shot(window, id, card, look.icon, scale)? {
+                missing = Some(error);
+            }
+            let parent = &self.previews.content;
             let middle = card.title_middle() * scale;
+            if let Some(icon) = look.icon {
+                let edge = previews::ICON * scale;
+                let pixels = edge.round() as u32;
+                let icon = self.compositor.image_from_pixels(icon, pixels, pixels)?;
+                self.place(parent, &icon, card.icon_left() * scale, middle - edge / 2.0)?;
+            }
             if let Some(title) = title.as_ref().filter(|title| title.width > 0.0) {
                 let image = self.text_image(&[(title, style::TEXT_COLOR)])?;
                 let y = middle - image.height() as f32 / 2.0;
                 self.place(parent, &image, card.title_left() * scale, y)?;
             }
-            if let Some(close) = close {
-                let image = self.text_image(&[(close, style::TEXT_COLOR)])?;
-                let center = (card.close.left + card.close.right) / 2.0 * scale;
-                let left = center - image.width() as f32 / 2.0;
-                self.place(parent, &image, left, middle - image.height() as f32 / 2.0)?;
+            if let Some(close) = look.close {
+                let button = self.draw_close(close, card.close, scale)?;
+                self.closes.push(button);
             }
         }
-        Ok(())
+        Ok(missing)
     }
 
+    pub(crate) fn clear_previews(&mut self) -> platform::Result<()> {
+        self.closes.clear();
+        let cleared = self.previews.content.clear();
+        self.pictures.clear();
+        cleared
+    }
+
+    /// The window's live picture with round corners and a hairline around it.
+    fn draw_shot(
+        &mut self,
+        window: WindowRef,
+        id: WindowId,
+        card: &Card,
+        icon: Option<&Pixels>,
+        scale: f32,
+    ) -> platform::Result<platform::Result<()>> {
+        let rect = card.picture;
+        let (left, top) = ((rect.left * scale).round(), (rect.top * scale).round());
+        let width = ((rect.right - rect.left) * scale).round().max(1.0);
+        let height = ((rect.bottom - rect.top) * scale).round().max(1.0);
+        let radius = previews::PICTURE_RADIUS * scale;
+        let parent = &self.previews.content;
+        let size = (width as u32, height as u32);
+        let shown = match LiveLayer::new(&self.compositor, window, id, size) {
+            Ok(picture) => {
+                let holder = self.compositor.create_layer()?;
+                holder.set_transform(Transform::translate(left, top))?;
+                let whole = RectF {
+                    left: 0.0,
+                    top: 0.0,
+                    right: width,
+                    bottom: height,
+                };
+                self.compositor.clip_round(&holder, whole, radius)?;
+                holder.add(picture.layer())?;
+                parent.add(&holder)?;
+                self.pictures.push(picture);
+                Ok(())
+            }
+            Err(error) => {
+                if let Some(icon) = icon {
+                    let edge = (style::PREVIEW_ICON * scale).round() as u32;
+                    let icon = self.compositor.image_from_pixels(icon, edge, edge)?;
+                    self.place_centered(parent, &icon, left + width / 2.0, top + height / 2.0)?;
+                }
+                Err(error)
+            }
+        };
+        let mut drawn = Ok(());
+        let line = self.compositor.create_image(size.0, size.1, |canvas| {
+            let rect = RectF {
+                left: 0.5,
+                top: 0.5,
+                right: width - 0.5,
+                bottom: height - 0.5,
+            };
+            let paint = Paint::Solid(style::PREVIEW_LINE);
+            drawn = canvas.stroke_round_rect(rect, radius - 0.5, 1.0, paint);
+        })?;
+        drawn?;
+        self.place(parent, &line, left, top)?;
+        Ok(shown)
+    }
+
+    fn draw_close(
+        &self,
+        glyph: &Text,
+        rect: RectF,
+        scale: f32,
+    ) -> platform::Result<(Layer, Layer)> {
+        let edge = (previews::CLOSE * scale).round();
+        let layer = || self.compositor.create_layer();
+        let (button, lit) = (layer()?, layer()?);
+        let disc = |color| rounded(&self.compositor, edge, edge, edge / 2.0, color);
+        button.set_image(Some(&disc(style::PREVIEW_CLOSE)?))?;
+        button.set_transform(Transform::translate(
+            (rect.left * scale).round(),
+            (rect.top * scale).round(),
+        ))?;
+        button.set_opacity(0.0)?;
+        lit.set_image(Some(&disc(style::PRESSED_FILL)?))?;
+        lit.set_opacity(0.0)?;
+        button.add(&lit)?;
+        let glyph = self.text_image(&[(glyph, style::TEXT_COLOR)])?;
+        self.place_centered(&button, &glyph, edge / 2.0, edge / 2.0)?;
+        self.previews.content.add(&button)?;
+        Ok((button, lit))
+    }
+
+    /// Shows the button that closes the window of the card at `on`, lit up when `lit`.
+    pub(crate) fn show_close(&self, on: Option<usize>, lit: bool) -> platform::Result<()> {
+        let shown = |shown: bool| if shown { 1.0 } else { 0.0 };
+        self.closes
+            .iter()
+            .enumerate()
+            .try_for_each(|(index, (button, light))| {
+                button.set_opacity(shown(on == Some(index)))?;
+                light.set_opacity(shown(lit))
+            })
+    }
+
+    /// Shows the previews, as `place_overflow` does the hidden icons.
     pub(crate) fn place_previews(
         &self,
-        left: f32,
-        top: f32,
-        open: f32,
+        look: &Look,
+        to: RectF,
         scale: f32,
     ) -> platform::Result<()> {
-        self.previews.place(left, top, open, scale)
+        self.previews
+            .turn(&self.compositor, look, to, Hold::Top, scale)
     }
 
     /// Draws the label of an icon that is about to be removed. Returns its size in pixels.
@@ -1195,6 +1447,11 @@ impl Scene {
         self.ghost.set_opacity(opacity.clamp(0.0, 1.0))
     }
 
+    /// When the next frame shows, and how long one lasts.
+    pub(crate) fn next_frame(&self) -> platform::Result<(Duration, Duration)> {
+        self.compositor.next_frame()
+    }
+
     pub(crate) fn commit(&self) -> platform::Result<()> {
         self.compositor.commit()
     }
@@ -1314,30 +1571,38 @@ impl Popup {
         let popup = Self {
             root: compositor.create_layer()?,
             background: compositor.create_layer()?,
+            inside: compositor.create_layer()?,
             highlight: compositor.create_layer()?,
             content: compositor.create_layer()?,
-            drawn: (0, 0),
+            drawn: Cell::new((0, 0)),
         };
         popup.root.set_opacity(0.0)?;
         popup.root.add(&popup.background)?;
-        popup.root.add(&popup.highlight)?;
-        popup.root.add(&popup.content)?;
+        popup.inside.add(&popup.highlight)?;
+        popup.inside.add(&popup.content)?;
+        popup.root.add(&popup.inside)?;
         compositor.root().add(&popup.root)?;
         Ok(popup)
     }
 
     /// Draws the background for a size in DIPs, unless it has that size.
     fn resize(
-        &mut self,
+        &self,
         compositor: &Compositor,
         (width, height): (f32, f32),
         scale: f32,
     ) -> platform::Result<()> {
-        let size = (
-            (width * scale).round() as u32,
-            (height * scale).round() as u32,
-        );
-        if size != self.drawn {
+        self.draw_back(compositor, (width * scale, height * scale), scale)
+    }
+
+    fn draw_back(
+        &self,
+        compositor: &Compositor,
+        (width, height): (f32, f32),
+        scale: f32,
+    ) -> platform::Result<()> {
+        let size = (width.round() as u32, height.round() as u32);
+        if size != self.drawn.get() {
             let image = draw_background(
                 compositor,
                 size.0 as f32,
@@ -1346,18 +1611,58 @@ impl Popup {
                 style::POPUP_FILL,
             )?;
             self.background.set_image(Some(&image))?;
-            self.drawn = size;
+            self.drawn.set(size);
         }
         Ok(())
     }
 
-    /// Places the top-left corner at (`left`, `top`), `open` from 0 (closed, invisible) to 1:
-    /// it fades in and rises into place.
+    /// Places the top-left corner at (`left`, `top`), `open` from 0 (closed, invisible) to 1.
     fn place(&self, left: f32, top: f32, open: f32, scale: f32) -> platform::Result<()> {
-        let rise = ((1.0 - open) * style::OVERFLOW_RISE * scale).round();
+        let (width, height) = self.drawn.get();
+        let (left, top) = (left.round(), top.round());
+        let rect = RectF {
+            left,
+            top,
+            right: left + width as f32,
+            bottom: top + height as f32,
+        };
+        let open = open.clamp(0.0, 1.0);
         self.root
-            .set_transform(Transform::translate(left.round(), top.round() + rise))?;
-        self.root.set_opacity(open.clamp(0.0, 1.0))
+            .set_transform(unfold::transform(rect, open, scale))?;
+        self.root.set_opacity(unfold::opacity(open))
+    }
+
+    /// Shows it as `look` says on its way to `to`, for which its content is laid out.
+    fn turn(
+        &self,
+        compositor: &Compositor,
+        look: &Look,
+        to: RectF,
+        hold: Hold,
+        scale: f32,
+    ) -> platform::Result<()> {
+        if look.open == 0.0 {
+            return self.root.set_opacity(0.0);
+        }
+        let rect = look.rect;
+        let size = (rect.right - rect.left, rect.bottom - rect.top);
+        self.draw_back(compositor, size, scale)?;
+        self.place(rect.left, rect.top, look.open, scale)?;
+        let down = match hold {
+            Hold::Top => 0.0,
+            Hold::Bottom => to.top - rect.top,
+        };
+        // The middle of the content stays in the middle of the panel.
+        let across = (size.0 - (to.right - to.left)) / 2.0;
+        self.inside
+            .set_transform(Transform::translate(across.round(), down))?;
+        self.inside.set_opacity(look.content)?;
+        self.root.set_clip((rect != to).then_some(RectF {
+            left: 0.0,
+            top: 0.0,
+            right: size.0,
+            bottom: size.1,
+        }))
     }
 }
 

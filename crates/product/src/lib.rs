@@ -35,11 +35,19 @@ pub const SIDE_CLASS: &str = "LitebriskDockSide";
 pub const LAUNCHPAD_CLASS: &str = "LitebriskDockPrograms";
 pub const SWITCHER_CLASS: &str = "LitebriskDockSwitcher";
 pub const LAYOUTS_CLASS: &str = "LitebriskDockLayouts";
+pub const LEVEL_CLASS: &str = "LitebriskDockLevel";
+pub const DAY_CLASS: &str = "LitebriskDockDay";
+pub const GENIE_CLASS: &str = "LitebriskDockGenie";
+pub const ARRIVAL_CLASS: &str = "LitebriskDockArrival";
+pub const MENUS_CLASS: &str = "LitebriskDockMenus";
 pub const SESSION_CLASS: &str = "LitebriskDockSession";
 pub const TITLE: &str = NAME;
 pub const LAUNCHPAD_TITLE: &str = "Programs";
 pub const SWITCHER_TITLE: &str = "Open windows";
 pub const LAYOUTS_TITLE: &str = "Keyboard layouts";
+pub const DAY_TITLE: &str = "Calendar";
+/// How the names of the calendars' addresses in Credential Manager begin.
+pub const CALENDARS: &str = "Litebrisk Dock/calendar/";
 
 /// The entry in Windows' list of installed apps, under the user's registry.
 #[must_use]

@@ -2,12 +2,21 @@
 
 use std::time::Duration;
 
-use windows::Win32::Foundation::SYSTEMTIME;
+use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows::Win32::Globalization::{
-    DATE_LONGDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS,
+    DATE_LONGDATE, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_IFIRSTDAYOFWEEK,
+    LOCALE_IMEASURE, LOCALE_SISO639LANGNAME, LOCALE_SSHORTESTDAYNAME1, TIME_NOSECONDS,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::Time::{
+    FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx,
+    TzSpecificLocalTimeToSystemTimeEx,
+};
 use windows::core::{PCWSTR, w};
+
+/// Seconds between 1601, where Windows counts from, and 1970.
+const TO_1970: i64 = 11_644_473_600;
+const TICKS: i64 = 10_000_000;
 
 /// The time without seconds, and the day: the weekday, the day and the month, in the
 /// user's language ("Mon 21 Dec"). The year is left out, as clocks that show the day do.
@@ -61,6 +70,150 @@ pub fn long_date() -> String {
     text(&buffer, len)
 }
 
+/// Today's year, month and day here.
+#[must_use]
+pub fn today() -> (i32, u32, u32) {
+    // SAFETY: no arguments.
+    let time = unsafe { GetLocalTime() };
+    (
+        i32::from(time.wYear),
+        u32::from(time.wMonth),
+        u32::from(time.wDay),
+    )
+}
+
+/// The moment, in seconds since 1970, at which the clock here shows `local`, itself written
+/// as seconds since 1970. Follows the summer time of that year. `None` past the years Windows
+/// knows.
+#[must_use]
+pub fn moment_of(local: i64) -> Option<i64> {
+    let time = system_time(local)?;
+    let mut utc = SYSTEMTIME::default();
+    // SAFETY: valid pointers; no zone means the one here.
+    unsafe { TzSpecificLocalTimeToSystemTimeEx(None, &time, &mut utc) }.ok()?;
+    seconds(&utc)
+}
+
+/// The reverse of [`moment_of`].
+#[must_use]
+pub fn local_of(moment: i64) -> Option<i64> {
+    let time = system_time(moment)?;
+    let mut local = SYSTEMTIME::default();
+    // SAFETY: valid pointers; no zone means the one here.
+    unsafe { SystemTimeToTzSpecificLocalTimeEx(None, &time, &mut local) }.ok()?;
+    seconds(&local)
+}
+
+fn system_time(seconds: i64) -> Option<SYSTEMTIME> {
+    let ticks = seconds.checked_add(TO_1970)?.checked_mul(TICKS)?;
+    let ticks = u64::try_from(ticks).ok()?;
+    let file = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut time = SYSTEMTIME::default();
+    // SAFETY: valid pointers.
+    unsafe { FileTimeToSystemTime(&file, &mut time) }.ok()?;
+    Some(time)
+}
+
+fn seconds(time: &SYSTEMTIME) -> Option<i64> {
+    let mut file = FILETIME::default();
+    // SAFETY: valid pointers.
+    unsafe { SystemTimeToFileTime(time, &mut file) }.ok()?;
+    let ticks = i64::from(file.dwHighDateTime) << 32 | i64::from(file.dwLowDateTime);
+    Some(ticks / TICKS - TO_1970)
+}
+
+/// A time of day as the user's regional settings write it, without seconds.
+#[must_use]
+pub fn time_text(hour: u32, minute: u32) -> String {
+    let time = SYSTEMTIME {
+        wHour: hour.min(23) as u16,
+        wMinute: minute.min(59) as u16,
+        ..Default::default()
+    };
+    let mut buffer = [0u16; 128];
+    // SAFETY: the user's locale and format; the buffer and its length match.
+    let len = unsafe {
+        GetTimeFormatEx(
+            PCWSTR::null(),
+            TIME_NOSECONDS,
+            Some(&raw const time),
+            PCWSTR::null(),
+            Some(&mut buffer),
+        )
+    };
+    text(&buffer, len)
+}
+
+/// The weekday, the day and the month in the user's language.
+#[must_use]
+pub fn day_text(date: (i32, u32, u32)) -> String {
+    date_text(date, w!("dddd, d MMMM"))
+}
+
+/// The month and the year in the user's language.
+#[must_use]
+pub fn month_text((year, month, _): (i32, u32, u32)) -> String {
+    date_text((year, month, 1), w!("MMMM yyyy"))
+}
+
+fn date_text((year, month, day): (i32, u32, u32), format: PCWSTR) -> String {
+    let time = SYSTEMTIME {
+        wYear: u16::try_from(year).unwrap_or(0),
+        wMonth: month as u16,
+        wDay: day as u16,
+        ..Default::default()
+    };
+    let mut buffer = [0u16; 128];
+    // SAFETY: a constant format; the buffer and its length match.
+    let len = unsafe {
+        GetDateFormatEx(
+            PCWSTR::null(),
+            Default::default(),
+            Some(&raw const time),
+            format,
+            Some(&mut buffer),
+            PCWSTR::null(),
+        )
+    };
+    let written = text(&buffer, len);
+    let mut chars = written.chars();
+    // Many languages write these names small.
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// How the user's regional settings count and name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Region {
+    /// The day a week begins with: 0 for Monday.
+    pub first_day: usize,
+    /// The shortest names of the days, from Monday.
+    pub days: [String; 7],
+    pub fahrenheit: bool,
+    /// The language in two letters, as `en`.
+    pub language: String,
+}
+
+#[must_use]
+pub fn region() -> Region {
+    let read = |what: u32| {
+        let mut buffer = [0u16; 80];
+        // SAFETY: the user's locale; the buffer comes with its length.
+        let len = unsafe { GetLocaleInfoEx(PCWSTR::null(), what, Some(&mut buffer)) };
+        text(&buffer, len)
+    };
+    Region {
+        first_day: read(LOCALE_IFIRSTDAYOFWEEK).parse().unwrap_or(0).min(6),
+        days: std::array::from_fn(|day| read(LOCALE_SSHORTESTDAYNAME1 + day as u32)),
+        fahrenheit: read(LOCALE_IMEASURE) == "1",
+        language: read(LOCALE_SISO639LANGNAME),
+    }
+}
+
 /// How long until the minute changes.
 #[must_use]
 pub fn until_next_minute() -> Duration {
@@ -108,5 +261,27 @@ mod tests {
     fn a_failed_call_gives_empty_text() {
         assert_eq!(text(&[0; 4], 0), "");
         assert_eq!(text(&[0x31, 0x32, 0], 3), "12");
+    }
+
+    #[test]
+    fn local_time_goes_there_and_back() {
+        // Noon of a winter and of a summer day, neither near a change of the clock.
+        for moment in [1_798_110_000, 1_782_900_000, 0] {
+            let local = local_of(moment).unwrap();
+            assert!((local - moment).abs() <= 14 * 3600);
+            assert_eq!(moment_of(local), Some(moment));
+        }
+        assert_eq!(local_of(i64::MAX), None);
+        assert_eq!(moment_of(i64::MIN), None);
+    }
+
+    #[test]
+    fn dates_and_times_are_written() {
+        assert!(day_text((2026, 12, 24)).contains("24"));
+        assert!(month_text((2026, 12, 24)).contains("2026"));
+        assert!(time_text(9, 5).contains("05"));
+        let region = region();
+        assert!(region.days.iter().all(|day| !day.is_empty()));
+        assert_eq!(region.language.len(), 2);
     }
 }

@@ -35,7 +35,8 @@ when Windows reports a move, and looks only when the answer changed.
 
 While covered the dock's window is hidden, not only behind: a window above a game can cost it
 the direct way to the screen. What was open closes, nothing is drawn, and keys are not used to
-read the keyboard layout. The dock shows while the launchpad is open over a game.
+read the keyboard layout. The panel of the volume and brightness keys still shows (ADR 0023).
+The dock shows while the launchpad is open over a game.
 
 ## Rejected
 

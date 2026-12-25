@@ -8,7 +8,7 @@ use super::{Dock, Item, Kind};
 use crate::dock::worker::{Job, Opener};
 
 /// Before the id of an app in the names of the shell's list of programs.
-const APPS_FOLDER: &str = r"shell:AppsFolder\";
+pub(super) const APPS_FOLDER: &str = r"shell:AppsFolder\";
 
 impl Dock {
     pub(super) fn accept_files(&mut self, window: WindowRef) {

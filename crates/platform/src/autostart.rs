@@ -174,7 +174,7 @@ fn text_of(exe: &Path) -> Result<&str> {
 }
 
 /// The current user's security identifier in its text form.
-fn user_sid() -> Result<String> {
+pub(crate) fn user_sid() -> Result<String> {
     const READ: &str = "read the user's identifier";
     /// The structure and the longest SID (68 bytes) after it, aligned for the pointer in it.
     #[repr(C, align(8))]

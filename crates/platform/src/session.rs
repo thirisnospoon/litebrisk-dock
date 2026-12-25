@@ -5,7 +5,9 @@ use windows::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
     SE_SHUTDOWN_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
-use windows::Win32::System::Power::SetSuspendState;
+use windows::Win32::System::Power::{
+    GetPwrCapabilities, SYSTEM_POWER_CAPABILITIES, SetSuspendState,
+};
 use windows::Win32::System::Shutdown::{
     EWX_LOGOFF, ExitWindowsEx, InitiateShutdownW, LockWorkStation, SHTDN_REASON_FLAG_PLANNED,
     SHUTDOWN_FLAGS, SHUTDOWN_HYBRID, SHUTDOWN_POWEROFF, SHUTDOWN_RESTART,
@@ -20,6 +22,7 @@ use crate::handle::OwnedHandle;
 pub enum End {
     Lock,
     Sleep,
+    Hibernate,
     SignOut,
     Restart,
     ShutDown,
@@ -31,16 +34,8 @@ pub fn end(how: End) -> Result<()> {
     match how {
         // SAFETY: no arguments.
         End::Lock => unsafe { LockWorkStation() }.context("lock the PC"),
-        End::Sleep => {
-            allow().context("put the PC to sleep")?;
-            // SAFETY: plain values: sleep, not hibernate, and let programs and timers wake it.
-            let slept = unsafe { SetSuspendState(0, 0, 0) };
-            if slept != 0 {
-                Ok(())
-            } else {
-                Err(crate::Error::last("put the PC to sleep"))
-            }
-        }
+        End::Sleep => suspend(false, "put the PC to sleep"),
+        End::Hibernate => suspend(true, "hibernate the PC"),
         End::SignOut => {
             // SAFETY: plain values; nothing is forced to close.
             unsafe { ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_FLAG_PLANNED) }.context("sign out")
@@ -48,6 +43,32 @@ pub fn end(how: End) -> Result<()> {
         End::Restart => shut_down(SHUTDOWN_RESTART).context("restart the PC"),
         // Hybrid is what the Start menu does: the next start is faster when that is turned on.
         End::ShutDown => shut_down(SHUTDOWN_POWEROFF | SHUTDOWN_HYBRID).context("shut the PC down"),
+    }
+}
+
+/// Whether the PC can hibernate now: its hardware can, and hibernation is turned on in full.
+#[must_use]
+pub fn can_hibernate() -> bool {
+    let mut able = SYSTEM_POWER_CAPABILITIES::default();
+    // SAFETY: a valid out pointer.
+    let known = unsafe { GetPwrCapabilities(&mut able) } != 0;
+    known && has_room_to_hibernate(&able)
+}
+
+fn has_room_to_hibernate(able: &SYSTEM_POWER_CAPABILITIES) -> bool {
+    /// The smaller file is for fast startup alone and does not hold what is open.
+    const REDUCED: u8 = 1;
+    able.SystemS4 != 0 && able.HiberFilePresent != 0 && able.HiberFileType != REDUCED
+}
+
+fn suspend(hibernate: bool, action: &'static str) -> Result<()> {
+    allow().context(action)?;
+    // SAFETY: plain values; programs and timers may wake it.
+    let done = unsafe { SetSuspendState(hibernate.into(), 0, 0) };
+    if done != 0 {
+        Ok(())
+    } else {
+        Err(crate::Error::last(action))
     }
 }
 
@@ -86,4 +107,31 @@ fn allow() -> windows::core::Result<()> {
         return Err(ERROR_NOT_ALL_ASSIGNED.into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hibernation_needs_the_hardware_and_the_whole_file() {
+        let able = |hardware: bool, file: bool, kind| {
+            has_room_to_hibernate(&SYSTEM_POWER_CAPABILITIES {
+                SystemS4: hardware.into(),
+                HiberFilePresent: file.into(),
+                HiberFileType: kind,
+                ..Default::default()
+            })
+        };
+        assert!(able(true, true, 2));
+        assert!(!able(true, true, 1), "fast startup alone");
+        assert!(!able(true, false, 0), "turned off");
+        assert!(!able(false, true, 2));
+    }
+
+    #[test]
+    #[ignore = "depends on the PC"]
+    fn this_pc_can_hibernate() {
+        assert!(can_hibernate());
+    }
 }

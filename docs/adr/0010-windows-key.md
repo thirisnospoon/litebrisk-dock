@@ -13,7 +13,8 @@ the other shortcuts, and the Start menu once the dock has exited.
 
 The dock listens to raw keyboard input, which it already does to show the keyboard layout
 (ADR 0005). Of each message it reads one thing: whether the key is a Windows key, and whether
-it went down or up. A press of the Windows key with no other key before its release opens the
+it went down or up. While the hook of ADR 0013 runs, the same comes from there and the dock reads
+no raw input: Windows calls no hook of a process that reads it and has a window in front. A press of the Windows key with no other key before its release opens the
 launchpad, or closes it when it is open.
 
 Windows keeps the press of its own shortcuts, as Win+P or Win+Space, from raw input and lets only
@@ -57,6 +58,8 @@ the Start menu at any time.
 - Another key is let go between the press and the release of the Windows key, as in fast typing:
   the press does not count.
 - The release never arrives, as when the session is locked: the next press starts anew.
+- Windows drops the hook of ADR 0013 without a word: the key opens the Start menu until the dock
+  restarts or a full-screen program ends.
 - Raw input cannot be registered: logged, and the key opens the Start menu.
 
 ## Threat model

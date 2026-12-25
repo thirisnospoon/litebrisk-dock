@@ -21,10 +21,12 @@ taskbar back from the journal and exits.
 | shell | loads icons, launches apps, reads what pins name, lists the desktop's windows, draws tray icons, saves settings, asks Task Scheduler about the start at sign-in, reads the sound, the network and the power mode | a request from the UI thread |
 | tray | the notification area's `Shell_TrayWnd` window: receives programs' tray icon messages, forwards them to Explorer, does the same for badges and progress, keeps its place first in z-order | a program's tray icon message, a reorder of top-level windows, a claim from the UI thread |
 | update | asks GitHub for the latest release, downloads and starts the setup (ADR 0014); exists only while it does so | nothing: it runs once and ends |
+| agenda | reads the calendars' addresses, works out the events of the days shown (ADR 0021); starts with the first click on the clock | a request from the calendar, an answer |
+| fetch | asks for calendars and the weather, one after another, only while the calendar is open (ADR 0021) | a request from the agenda thread |
 | taken keys | hears Alt+Tab for the dock's switcher (ADR 0013), Win+1 to 9 and Win+T (ADR 0016), and Win+Space (ADR 0019); exists only while one of them is turned on and no program fills the screen | every key pressed or let go |
 
 The UI thread never waits on the shell, the disk or the tray thread. While nothing moves it
-blocks in `WaitMessage`. The threads are named (`ui`, `shell`, `tray`, `taken keys`, `update`); every other thread
+blocks in `WaitMessage`. The threads are named (`ui`, `shell`, `tray`, `taken keys`, `update`, `agenda`, `fetch`); every other thread
 in the process is Windows' own (the thread pool, COM, the software rasterizer), and
 `cargo xtask budget` counts them apart.
 
@@ -50,8 +52,7 @@ costs at most two listings. ADR 0005 has the rules for which windows count and h
 matched to pins.
 
 The same registration tells when a window flashes for attention. The pictures of an app's
-windows are compositor thumbnails placed on the dock's own window; the UI thread only says
-where they go.
+windows are live layers from the compositor (`platform::live_layer`) in the dock's own scene.
 
 ## Notification area
 
@@ -78,6 +79,32 @@ fills it once after its start (`launchpad::gather`). The order with its folders 
 search are `domain::launchpad`; `launchpad.json` and `launchpad.cache` are read and written by
 `store`. ADR 0007 has the rest.
 
+## Calendar
+
+A click on the clock opens a window of the calendar's own, `dock::day`, which exists only while it
+is open. A page is a list of pieces to draw and places to click, made by pure functions from what
+there is to show, and drawn as one image when that changes. `calendar` reads iCalendar files and
+works out repeating events, `weather` reads Open-Meteo's answers. ADR 0021 has the rest.
+
+## Minimizing
+
+`dock::genie` moves a minimized window into its icon as a live picture from the compositor, on a
+window that covers the screen and takes no input and exists only meanwhile. `domain::genie` has
+both motions. Windows' own animation is off meanwhile and is given back as the taskbar is. ADR 0022 has
+the rest.
+
+## Menus of other programs
+
+With `soft_menus` on, `dock::menus` shows a menu Windows draws as a live picture over the menu
+itself, which is nearly transparent and still takes the pointer. The window it does that on exists
+only while a menu is open. ADR 0024 has the rest.
+
+## Bluetooth
+
+`platform::bluetooth` hears of connections from the adapter's driver. `dock::arrivals` looks the device
+up on a thread that ends with the answer and shows the card; `domain::devices` reads classes and the
+charge AirPods send, `domain::arrival` has the card's motion. ADR 0025 has the rest.
+
 ## Monitors and settings
 
 The main dock sits on one monitor: the one `settings.json` names by id (`monitor`), else the
@@ -97,11 +124,13 @@ passes on what the user changes on any of them. ADR 0018 has the rest.
 
 | Crate | Holds | Depends on |
 |---|---|---|
-| `domain` | the magnification layout, springs and their clock, the hop of an icon, the restart policy, matching windows to items, the launchpad's order and search, sums | nothing |
+| `domain` | the magnification layout, springs and their clock, the hop of an icon, the way of a minimized window, the restart policy, matching windows to items, the launchpad's order and search, sums | nothing |
 | `platform` | every Windows API call and every `unsafe` | `domain` |
-| `store` | the data folder, settings, the launchpad's order, the taskbar journal, the log | `domain` |
+| `store` | the data folder, settings, the launchpad's order, the journals of what to restore, the log | `domain` |
+| `calendar` | iCalendar files, time zones and repeating events; no I/O (ADR 0021) | nothing |
+| `weather` | the questions to Open-Meteo and its answers; no I/O (ADR 0021) | nothing |
 | `update` | newer versions: the check, the signature, the download, going back (ADR 0014) | `platform`, `product` |
-| `litebrisk-dock` | the executable: supervisor, dock wiring | `domain`, `platform`, `product`, `store`, `update` |
+| `litebrisk-dock` | the executable: supervisor, dock wiring | `calendar`, `domain`, `platform`, `product`, `store`, `update`, `weather` |
 | `product` | the product's names, shared by the app and its setup | nothing |
 | `setup` | the installer and uninstaller (ADR 0008) | `platform`, `product` |
 | `xtask` | `cargo xtask budget`, `dist`, `layers`, `notices`, `update-key` | `platform`, `product`, `setup`, `update` |

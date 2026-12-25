@@ -95,6 +95,7 @@ impl Dock {
         self.notifications.host = None;
         self.notifications.stop_watching_keys();
         self.taken_keys = None;
+        self.minimizing = None;
         self.drops = None;
         self.watch = None;
         self.windows = None;
@@ -121,6 +122,7 @@ impl Dock {
     /// Ends the loop with the taskbar as it is.
     fn leave(&mut self, code: i32) {
         self.taskbar = None;
+        self.animation = None;
         self.log.info(format_args!("dock left"));
         event_loop::quit(code);
     }

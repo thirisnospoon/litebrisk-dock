@@ -15,7 +15,7 @@ use store::{DataDir, Loaded, Log, Settings};
 use update::Version;
 
 use crate::changeover::{self, EXIT_REPLACED};
-use crate::{EXIT_BY_USER, product, taskbar};
+use crate::{EXIT_BY_USER, minimizing, product, taskbar};
 
 /// How long the dock runs after this process has started before the program an update replaced
 /// is deleted.
@@ -73,6 +73,7 @@ pub(crate) fn run() -> ExitCode {
             tool: true,
             no_activate: true,
             composited: false,
+            click_through: false,
         },
         |_| Ok(Listener(Rc::clone(&told))),
     );
@@ -261,7 +262,10 @@ impl Supervisor {
     }
 
     fn restore_taskbar(&self) {
+        platform::flyout::give_back();
+        platform::opening::give_back();
         if let Some(data) = &self.data {
+            minimizing::restore(&data.animation_journal(), &self.log);
             taskbar::restore(&data.journal(), &self.log);
         }
     }

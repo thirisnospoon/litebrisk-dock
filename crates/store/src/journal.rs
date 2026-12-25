@@ -1,15 +1,19 @@
-//! The taskbar journal (ADR 0002): the taskbar's state from before the dock changed it.
+//! The journals of what the dock changes in Windows: the state from before, of the taskbar
+//! (ADR 0002) and of the minimize animation (ADR 0022).
 //!
-//! The file exists exactly while the dock owns the taskbar. Its presence means "restore from
+//! A file exists exactly while the dock owns what it is about. Its presence means "restore from
 //! here"; restoring ends by deleting it.
 
-use std::path::PathBuf;
+use std::marker::PhantomData;
+use std::path::{Path, PathBuf};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::{Loaded, Result, fs};
 
 pub(crate) const FILE: &str = "taskbar.json";
+pub(crate) const ANIMATION_FILE: &str = "animation.json";
 
 /// A journal is one small object; anything larger was not written by the dock.
 const LIMIT: u64 = 4 * 1024;
@@ -27,19 +31,32 @@ impl TaskbarState {
     pub const FALLBACK: Self = Self { auto_hide: false };
 }
 
-/// The journal file.
-#[derive(Debug, Clone)]
-pub struct Journal {
-    path: PathBuf,
+/// Windows' own minimize animation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationState {
+    pub minimize: bool,
 }
 
-impl Journal {
-    pub(crate) fn new(path: PathBuf) -> Self {
-        Self { path }
+/// The journal file of one state.
+#[derive(Debug, Clone)]
+pub struct Journal<T> {
+    path: PathBuf,
+    file: &'static str,
+    state: PhantomData<T>,
+}
+
+impl<T: Serialize + DeserializeOwned> Journal<T> {
+    pub(crate) fn new(folder: &Path, file: &'static str) -> Self {
+        Self {
+            path: folder.join(file),
+            file,
+            state: PhantomData,
+        }
     }
 
-    pub fn load(&self) -> Result<Loaded<TaskbarState>> {
-        Ok(match fs::read_bounded(&self.path, LIMIT, FILE)? {
+    pub fn load(&self) -> Result<Loaded<T>> {
+        Ok(match fs::read_bounded(&self.path, LIMIT, self.file)? {
             None => Loaded::Missing,
             Some(None) => Loaded::Corrupt,
             Some(Some(bytes)) => match serde_json::from_slice(&bytes) {
@@ -52,20 +69,22 @@ impl Journal {
     /// Records `state` unless a journal already exists. Returns whether it wrote.
     ///
     /// An existing journal, even a corrupt one, came from an earlier run that changed the
-    /// taskbar; the state now is the dock's, not the user's, and must not replace it.
-    pub fn record_if_absent(&self, state: TaskbarState) -> Result<bool> {
+    /// state; the one now is the dock's, not the user's, and must not replace it.
+    pub fn record_if_absent(&self, state: &T) -> Result<bool> {
         if self.path.exists() {
             return Ok(false);
         }
-        let bytes = serde_json::to_vec(&state)
-            .map_err(|source| crate::Error::Encode { file: FILE, source })?;
-        fs::write_atomic(&self.path, &bytes, FILE)?;
+        let bytes = serde_json::to_vec(state).map_err(|source| crate::Error::Encode {
+            file: self.file,
+            source,
+        })?;
+        fs::write_atomic(&self.path, &bytes, self.file)?;
         Ok(true)
     }
 
     /// Deletes the journal once the state it holds is back.
     pub fn clear(&self) -> Result<()> {
-        fs::remove(&self.path, FILE)
+        fs::remove(&self.path, self.file)
     }
 }
 
@@ -75,7 +94,7 @@ mod tests {
     use crate::DataDir;
     use crate::fs::testing::TempDir;
 
-    fn journal(dir: &TempDir) -> Journal {
+    fn journal(dir: &TempDir) -> Journal<TaskbarState> {
         DataDir::at(dir.0.clone()).unwrap().journal()
     }
 
@@ -86,13 +105,13 @@ mod tests {
         assert_eq!(journal.load().unwrap(), Loaded::Missing);
         assert!(
             journal
-                .record_if_absent(TaskbarState { auto_hide: false })
+                .record_if_absent(&TaskbarState { auto_hide: false })
                 .unwrap()
         );
         // A later run sees the auto-hide the dock turned on; it must not overwrite.
         assert!(
             !journal
-                .record_if_absent(TaskbarState { auto_hide: true })
+                .record_if_absent(&TaskbarState { auto_hide: true })
                 .unwrap()
         );
         assert_eq!(
@@ -106,7 +125,7 @@ mod tests {
         let dir = TempDir::new();
         let journal = journal(&dir);
         journal
-            .record_if_absent(TaskbarState { auto_hide: true })
+            .record_if_absent(&TaskbarState { auto_hide: true })
             .unwrap();
         journal.clear().unwrap();
         journal.clear().unwrap();
@@ -136,7 +155,7 @@ mod tests {
         std::fs::write(dir.0.join(FILE), b"{").unwrap();
         assert!(
             !journal
-                .record_if_absent(TaskbarState { auto_hide: true })
+                .record_if_absent(&TaskbarState { auto_hide: true })
                 .unwrap()
         );
         assert_eq!(journal.load().unwrap(), Loaded::Corrupt);

@@ -121,6 +121,7 @@ impl Switcher {
             tool: true,
             no_activate: true,
             composited: true,
+            click_through: false,
         };
         let Pending { opening, selected } = pending;
         let log = Rc::clone(&self.log);

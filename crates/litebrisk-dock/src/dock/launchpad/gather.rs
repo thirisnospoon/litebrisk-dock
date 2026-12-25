@@ -56,10 +56,11 @@ fn find(order: Option<&Path>, sizes: IconSizes) -> Option<Cache> {
     let wanted = library.all_icons(sizes);
     let count = wanted.len();
     let (out, answers) = mpsc::channel();
-    let requests = loader::start(true, move |answer| {
+    let answer = move |answer| {
         let _ = out.send(answer);
-    })
-    .ok()?;
+    };
+    // The launchpad asks again when it opens, and says why there are none.
+    let requests = loader::start(true, answer, |_| {}).ok()?;
     for key in wanted {
         requests.send(key).ok()?;
     }

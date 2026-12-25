@@ -1,0 +1,16 @@
+[package]
+name = "weather"
+description = "Asks Open-Meteo for the weather: the addresses to ask, and reading the answers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

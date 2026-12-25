@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "xtask"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-only"
@@ -11,12 +11,14 @@ repository = "https://github.com/thirisnospoon/litebrisk-dock"
 publish = false
 
 [workspace.dependencies]
+calendar = { path = "crates/calendar" }
 domain = { path = "crates/domain" }
 platform = { path = "crates/platform" }
 product = { path = "crates/product" }
 setup = { path = "crates/setup" }
 store = { path = "crates/store" }
 update = { path = "crates/update" }
+weather = { path = "crates/weather" }
 
 # settings.json and the taskbar journal.
 serde = { version = "1", features = ["derive"] }

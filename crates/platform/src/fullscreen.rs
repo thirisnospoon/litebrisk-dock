@@ -5,6 +5,7 @@ use std::marker::PhantomData;
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, EVENT_OBJECT_LOCATIONCHANGE, EnumWindows, GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE,
     GetAncestor, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
@@ -12,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_CAPTION, WS_EX_TOPMOST,
 };
 
-use crate::apps::{collect, is_desktop, is_own, shows_on_taskbar};
+use crate::apps::{self, WindowId, collect, is_desktop, is_own, shows_on_taskbar};
 use crate::geometry::RectPx;
 use crate::window::{WM_FRONT_RESIZED, WindowRef};
 use crate::{Error, Result};
@@ -54,6 +55,14 @@ pub fn covers(monitor: RectPx, told: bool) -> bool {
         .filter_map(|hwnd| shown(hwnd, hwnd == front || hwnd == owner))
         .collect();
     is_covered(monitor, &windows, told)
+}
+
+/// Whether a game has the screen to itself. Nothing can be shown over it, and a window that
+/// tries may cost it the screen.
+#[must_use]
+pub fn is_exclusive() -> bool {
+    // SAFETY: no arguments.
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|now| now == QUNS_RUNNING_D3D_FULL_SCREEN)
 }
 
 fn bounds_of(hwnd: HWND) -> Option<RectPx> {
@@ -113,12 +122,26 @@ struct Followed {
     front: HWND,
     monitor: RectPx,
     reaches: bool,
+    /// Where it was last seen, while not minimized.
+    place: Option<RectPx>,
     /// The window told of it.
     target: HWND,
 }
 
 thread_local! {
     static FOLLOWED: RefCell<Vec<Followed>> = const { RefCell::new(Vec::new()) };
+}
+
+fn place_of(hwnd: HWND) -> Option<RectPx> {
+    WindowId::of(hwnd)
+        .filter(|&window| !apps::is_minimized(window))
+        .and_then(apps::bounds)
+}
+
+/// Where a window followed by a [`FrontWatch`] of this thread was last seen before it was
+/// minimized.
+pub(crate) fn last_place(hwnd: HWND) -> Option<RectPx> {
+    FOLLOWED.with_borrow(|followed| followed.iter().find(|f| f.front == hwnd)?.place)
 }
 
 /// Reports [`Event::FrontResized`](crate::window::Event::FrontResized) when the window in front
@@ -165,6 +188,7 @@ impl FrontWatch {
                 front,
                 monitor,
                 reaches: bounds_of(front).is_some_and(|bounds| reaches(bounds, monitor)),
+                place: place_of(front),
                 target: window.hwnd(),
             });
         });
@@ -209,6 +233,7 @@ unsafe extern "system" fn on_move(
         let followed = followed
             .iter_mut()
             .find(|f| f.hook == hook && f.front == hwnd)?;
+        followed.place = place_of(hwnd).or(followed.place);
         let now = reaches(bounds_of(hwnd)?, followed.monitor);
         (std::mem::replace(&mut followed.reaches, now) != now).then_some(followed.target)
     });

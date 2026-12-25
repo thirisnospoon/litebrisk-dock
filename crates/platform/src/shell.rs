@@ -23,13 +23,13 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, DesktopWallpaper, FOLDERID_CommonPrograms, FOLDERID_Programs,
-    FOLDERID_RoamingAppData, FOLDERID_Windows, IDesktopWallpaper, IEnumShellItems, IShellDispatch4,
-    IShellItem, IShellItem2, IShellItemImageFactory, KF_FLAG_DEFAULT, SEE_MASK_NOASYNC,
+    FOLDERID_RoamingAppData, FOLDERID_Windows, IDesktopWallpaper, IEnumShellItems, IShellItem,
+    IShellItem2, IShellItemImageFactory, KF_FLAG_DEFAULT, SEE_MASK_NOASYNC,
     SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHFILEINFOW, SHGFI_PIDL, SHGFI_SYSICONINDEX,
     SHGSI_SYSICONINDEX, SHGetFileInfoW, SHGetIDListFromObject, SHGetKnownFolderPath,
     SHGetStockIconInfo, SHOpenFolderAndSelectItems, SHSTOCKICONINFO, SIGDN, SIGDN_NORMALDISPLAY,
     SIGDN_PARENTRELATIVEPARSING, SIID_DOCNOASSOC, SIIGBF, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
-    SIIGBF_THUMBNAILONLY, Shell, ShellExecuteExW,
+    SIIGBF_THUMBNAILONLY, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, w};
@@ -199,12 +199,18 @@ pub fn wallpaper(monitor: &str) -> Result<Option<Pixels>> {
     if path.is_empty() {
         return Ok(None);
     }
-    let mut pixels = image(&path, MAX_ICON, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT)?;
+    picture(&path, MAX_ICON).map(Some)
+}
+
+/// The picture in a file, at most `size` pixels on a side, opaque.
+pub(crate) fn picture(path: &str, size: u32) -> Result<Pixels> {
+    let size = size.clamp(1, MAX_ICON);
+    let mut pixels = image(path, size, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT)?;
     // Pictures without transparency come with any alpha.
     for pixel in pixels.data.as_chunks_mut::<4>().0 {
         pixel[3] = u8::MAX;
     }
-    Ok(Some(pixels))
+    Ok(pixels)
 }
 
 fn image(name: &str, size: u32, kind: SIIGBF) -> Result<Pixels> {
@@ -673,16 +679,6 @@ pub fn reveal(path: &str) -> Result<()> {
     // SAFETY: the list was allocated for this caller and is freed once.
     unsafe { CoTaskMemFree(Some(list.cast())) };
     shown.context(SHOW)
-}
-
-/// Shows the desktop, or brings the windows back, as the end of the taskbar does.
-pub fn toggle_desktop() -> Result<()> {
-    const ACTION: &str = "show the desktop";
-    // SAFETY: a registered class of this thread's apartment.
-    let shell: IShellDispatch4 =
-        unsafe { CoCreateInstance(&Shell, None, CLSCTX_ALL) }.context(ACTION)?;
-    // SAFETY: a live interface.
-    unsafe { shell.ToggleDesktop() }.context(ACTION)
 }
 
 fn execute(name: &str, verb: PCWSTR) -> windows::core::Result<()> {

@@ -20,6 +20,9 @@ keyboard hook (`WH_KEYBOARD_LL`) runs on a thread that does nothing else.
   itself always passes, so no program believes it is still held.
 - The hook only sorts keys and queues a word such as "next" for the dock. It never waits for it.
   When the dock has not answered for half a second, the next Alt+Tab goes to Windows.
+- While the hook runs, the dock does not read raw input (ADR 0010, ADR 0005): Windows calls no hook
+  of a process that does and has a window in front, so with the hidden icons, Dock settings or the
+  launchpad open its own switcher would come. What raw input told, the hook tells.
 - While a program fills the screen it is in (ADR 0012) the hook is removed, not idle. Games then
   have Windows' switcher and no hook of ours in their input.
 - The panel opens 120 ms after the first Tab. A shorter press switches without it.
@@ -51,5 +54,6 @@ keyboard hook (`WH_KEYBOARD_LL`) runs on a thread that does nothing else.
 
 A low-level hook is called for every key typed in this session. One function on one thread reads
 it. It compares the key code with the few above and passes on nothing else: no code of any other
-key leaves that function, is kept or logged. What it hands to the dock is one of nine commands.
+key leaves that function, is kept or logged. What it hands to the dock is one of nine commands, and
+of each key whether it is a Windows key and went down or up, as in ADR 0010.
 Another program that injects Alt+Tab can open the switcher, as it can open Windows' own.

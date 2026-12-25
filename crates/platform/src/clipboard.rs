@@ -1,10 +1,12 @@
-//! Putting text on the clipboard.
+//! Text on the clipboard.
 
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 
 use crate::Result;
@@ -44,6 +46,33 @@ pub fn set_text(window: WindowRef, text: &str) -> Result<()> {
         return Err(error).context(COPY);
     }
     Ok(())
+}
+
+/// The text on the clipboard, when there is some, up to `most` UTF-16 units of it.
+pub fn text(window: WindowRef, most: usize) -> Result<Option<String>> {
+    const READ: &str = "read the clipboard";
+    // SAFETY: a live window of this thread.
+    unsafe { OpenClipboard(Some(window.hwnd())) }.context(READ)?;
+    let _opened = Opened;
+    // SAFETY: this thread has the clipboard open. The memory stays the clipboard's.
+    let Ok(data) = (unsafe { GetClipboardData(u32::from(CF_UNICODETEXT.0)) }) else {
+        return Ok(None);
+    };
+    let memory = HGLOBAL(data.0);
+    // SAFETY: a live handle, as the clipboard is still open.
+    let units = unsafe { GlobalSize(memory) } / size_of::<u16>();
+    // SAFETY: as above.
+    let source = unsafe { GlobalLock(memory) }.cast::<u16>();
+    if source.is_null() {
+        return Err(windows::core::Error::from_thread()).context(READ);
+    }
+    // SAFETY: the memory is this long and does not change while it is locked.
+    let units = unsafe { std::slice::from_raw_parts(source, units.min(most)) };
+    let end = units.iter().position(|&unit| unit == 0);
+    let text = String::from_utf16_lossy(&units[..end.unwrap_or(units.len())]);
+    // SAFETY: locked above. The error it reports for the last unlock is none.
+    let _ = unsafe { GlobalUnlock(memory) };
+    Ok(Some(text))
 }
 
 fn fill(memory: HGLOBAL, units: &[u16]) -> windows::core::Result<()> {

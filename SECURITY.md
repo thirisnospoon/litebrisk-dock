@@ -13,6 +13,8 @@ Only the latest release is supported.
 In scope: the dock and its supervisor, the setup and uninstaller, how they hide and restore
 the Windows taskbar, how the dock launches pinned items, reads and closes other programs'
 windows, the task that starts it at sign-in, how it checks
-and installs updates, and the files it keeps in its data folder.
+and installs updates, how it reads the calendars you add and keeps their addresses in Windows
+Credential Manager, how it reads the charge that AirPods nearby send over Bluetooth, and the files it
+keeps in its data folder.
 
 Out of scope: Explorer, the shell and the programs the dock launches.

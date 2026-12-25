@@ -19,9 +19,9 @@ use super::draw::{Frame, LARGE_FILL, draw_background};
 use super::style;
 use crate::product;
 
-const OPEN_SETTLE: Duration = Duration::from_millis(150);
-const LEAVE_SETTLE: Duration = Duration::from_millis(180);
-const SLIDE_SETTLE: Duration = Duration::from_millis(200);
+const OPEN_SETTLE: Duration = Duration::from_millis(280);
+const LEAVE_SETTLE: Duration = Duration::from_millis(240);
+const SLIDE_SETTLE: Duration = Duration::from_millis(280);
 /// How long the panel stays after the last turn once the Windows key is let go.
 const LINGER: Duration = Duration::from_millis(600);
 /// How much smaller the panel is when it begins to open.
@@ -92,6 +92,7 @@ impl LayoutPanel {
             tool: true,
             no_activate: true,
             composited: true,
+            click_through: false,
         };
         let log = Rc::clone(&self.log);
         match Window::create(options, |window| View::new(window, choice, log)) {
@@ -252,7 +253,7 @@ impl View {
     }
 
     fn leave(&mut self) {
-        self.opening = Spring::new(self.opening.value(), LEAVE_SETTLE);
+        self.opening.retime(LEAVE_SETTLE);
         self.opening.set_target(0.0);
         self.dirty = true;
     }

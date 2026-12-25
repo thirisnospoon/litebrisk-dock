@@ -9,11 +9,13 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+calendar.workspace = true
 domain.workspace = true
 platform.workspace = true
 product.workspace = true
 store.workspace = true
 update.workspace = true
+weather.workspace = true
 
 [build-dependencies]
 embed-resource.workspace = true

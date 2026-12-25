@@ -19,6 +19,7 @@ use platform::window::{Button, Event, Handler, WindowRef};
 use store::Log;
 
 use super::board::{Board, Cell, CellId, Kit};
+use super::corners::{Corner, Corners};
 use super::drag::Drag;
 use super::folder::Open;
 use super::grid::{Grid, page_after_drag};
@@ -28,7 +29,6 @@ use super::look;
 use super::menu::Menu;
 use super::pages;
 use super::parts::{Dots, Field, FieldLook, Line, message};
-use super::power::PowerButton;
 use super::wheel::Wheel;
 use super::worker::{Done, FoundFile, Job, Worker};
 use super::{Opening, Request};
@@ -36,7 +36,7 @@ use crate::dock::draw::rounded;
 use crate::dock::style;
 
 const VK_BACK: u16 = 0x08;
-const VK_TAB: u16 = 0x09;
+pub(super) const VK_TAB: u16 = 0x09;
 pub(super) const VK_RETURN: u16 = 0x0D;
 pub(super) const VK_ESCAPE: u16 = 0x1B;
 const VK_PRIOR: u16 = 0x21;
@@ -77,7 +77,7 @@ enum On {
     Strip,
     Dot(usize),
     Search,
-    Power,
+    Corner(Corner),
     FolderName,
     BesideFolder,
 }
@@ -130,7 +130,7 @@ pub(super) struct View {
     /// The files last found, and whether a search for them is under way.
     files: Vec<FoundFile>,
     seeking: bool,
-    pub(super) power: PowerButton,
+    pub(super) corners: Corners,
     /// The page shown before a search.
     page_before: usize,
     pub(super) folder: Option<Open>,
@@ -235,7 +235,7 @@ impl View {
             answer: layer()?,
             files: Vec::new(),
             seeking: false,
-            power: PowerButton::new(&kit, screen)?,
+            corners: Corners::new(&kit, screen)?,
             page_before: 0,
             folder: None,
             opening: Spring::new(0.0, look::OPEN_SETTLE),
@@ -289,7 +289,7 @@ impl View {
             &self.search.layer,
             &self.note,
             &self.answer,
-            &self.power.layer,
+            &self.corners.layer,
         ] {
             self.behind.add(layer)?;
         }
@@ -313,8 +313,10 @@ impl View {
             if let Some(path) = &self.cache {
                 worker.submit(Job::Cache(path.clone()));
             }
-            worker.submit(Job::Programs);
+            // Before the programs, which take longest.
             worker.submit(Job::Backdrop(self.monitor.id.clone()));
+            worker.submit(Job::Programs);
+            worker.submit(Job::Account(self.kit.px(look::CORNER) as u32));
         } else {
             self.failed = true;
         }
@@ -322,6 +324,7 @@ impl View {
             self.picture_shown = Spring::new(1.0, look::OPEN_SETTLE);
             self.show_backdrop(pixels);
         }
+        self.show_account();
         let sizes = self.sizes();
         self.library.icons.retain(|(_, size), _| sizes.has(*size));
         self.draw_search();
@@ -437,6 +440,7 @@ impl View {
         let settled = self.opening.is_settled()
             && self.picture_shown.is_settled()
             && self.main.is_settled()
+            && self.menu.as_ref().is_none_or(Menu::is_settled)
             && self
                 .folder
                 .as_ref()
@@ -470,6 +474,10 @@ impl View {
                 let cleared = self.folder_slot.clear();
                 self.check(cleared);
             }
+        }
+        if let Some(menu) = &mut self.menu {
+            let shown = menu.step(dt, self.kit.scale);
+            self.check(shown);
         }
         self.show_known(until);
         let drawn = self.draw(dt, until, still);
@@ -614,6 +622,13 @@ impl View {
                     self.dirty = true;
                 }
                 Done::Backdrop(Err(error)) => self.warn(&error),
+                Done::Account(Ok(account)) => {
+                    if self.library.account.as_ref() != Some(&account) {
+                        self.library.account = Some(account);
+                        self.show_account();
+                    }
+                }
+                Done::Account(Err(error)) => self.warn(&error),
                 Done::Files { query, found } => {
                     self.seeking = false;
                     if query == self.wanted_files() {
@@ -625,6 +640,9 @@ impl View {
                     } else {
                         self.seek_files();
                     }
+                }
+                Done::NoIcons(error) => {
+                    self.log.error(format_args!("launchpad icons: {error}"));
                 }
                 Done::Icon(key, pixels) => {
                     self.without_icon += u32::from(pixels.is_none());
@@ -914,8 +932,8 @@ impl View {
         }
         if holds(self.field_rect(), x, y) {
             On::Search
-        } else if holds(self.power.rect, x, y) {
-            On::Power
+        } else if let Some(corner) = self.corners.at(x, y) {
+            On::Corner(corner)
         } else if let Some(dot) = self.dots.at(&self.kit, x, y) {
             On::Dot(dot)
         } else {
@@ -935,7 +953,10 @@ impl View {
         let threshold = style::DRAG_THRESHOLD * self.kit.scale;
         let Some(press) = &mut self.press else {
             let on = self.target(point);
-            let shown = self.power.show(on == On::Power);
+            let shown = self.corners.show(match on {
+                On::Corner(corner) => Some(corner),
+                _ => None,
+            });
             self.check(shown);
             self.dirty = true;
             let over = match on {
@@ -961,7 +982,7 @@ impl View {
                 self.move_drag(window, point);
             }
             On::Tile(_) | On::Strip => self.board().0.drag_strip(dx),
-            On::Dot(_) | On::Search | On::Power | On::FolderName | On::BesideFolder => {}
+            On::Dot(_) | On::Search | On::Corner(_) | On::FolderName | On::BesideFolder => {}
         }
     }
 
@@ -990,7 +1011,7 @@ impl View {
             On::BesideFolder => self.close_folder(),
             On::Strip if self.open_folder().is_some() => self.keep_name(),
             On::Strip => self.close(window, true),
-            On::Power => self.open_power_menu(false),
+            On::Corner(corner) => self.open_corner(window, corner),
             On::Search => {}
         }
     }
@@ -999,6 +1020,11 @@ impl View {
     pub(super) fn leave(&mut self, window: WindowRef, request: Request) {
         self.requests.push(request);
         self.close(window, false);
+    }
+
+    /// Opens a page of Windows' settings.
+    pub(super) fn open_page(&mut self, window: WindowRef, address: &str) {
+        self.leave(window, Request::Launch(address.into()));
     }
 
     /// Opens a program, a file, a page or a folder.
@@ -1176,7 +1202,7 @@ impl View {
             VK_BACK => self.erased(),
             VK_RETURN if editing => self.keep_name(),
             _ if editing => {}
-            VK_TAB if self.open_folder().is_none() => self.open_power_menu(true),
+            VK_TAB if self.open_folder().is_none() => self.open_corner_menu(Corner::Power, true),
             VK_RETURN => {
                 if let Some(sum) = self.sum.clone() {
                     self.copy_sum(window, &sum);
@@ -1298,6 +1324,6 @@ fn cover(size: (f32, f32), whole: (f32, f32)) -> Transform {
     }
 }
 
-fn holds(rect: RectF, x: f32, y: f32) -> bool {
+pub(super) fn holds(rect: RectF, x: f32, y: f32) -> bool {
     x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
 }

@@ -141,6 +141,7 @@ impl Dock {
         if self.reserved != self.geometry.reserve {
             self.reserve_edge();
         }
+        self.watch_minimizing(window);
         // On disk they are the main dock's.
         self.write_settings();
     }

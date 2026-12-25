@@ -5,6 +5,7 @@ use platform::network::{Link, Network};
 use platform::power::{Battery, PowerMode};
 use platform::sound::Volume;
 
+pub(crate) const BRIGHTNESS: &str = "\u{E706}";
 const MUTED: &str = "\u{E74F}";
 /// A speaker with no wave to three.
 const LOUDER: [&str; 4] = ["\u{E992}", "\u{E993}", "\u{E994}", "\u{E995}"];

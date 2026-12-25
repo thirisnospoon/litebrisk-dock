@@ -1,6 +1,6 @@
 //! Apps with windows on the desktop, as the taskbar sees them (ADR 0005).
 
-use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{ERROR_SUCCESS, FILETIME, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
@@ -10,7 +10,8 @@ use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
@@ -26,6 +27,7 @@ use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
 use crate::error::Context;
 use crate::geometry::RectPx;
 use crate::handle::OwnedHandle;
+use crate::opening::Moment;
 use crate::shell::take_co_string;
 use crate::window::WindowRef;
 use crate::{Error, Result};
@@ -74,7 +76,6 @@ pub fn app_windows() -> Vec<AppWindow> {
     // SAFETY: `collect` runs only during the call and receives a pointer to `handles`, which
     // outlives it. A failed enumeration leaves what was collected.
     let _ = unsafe { EnumWindows(Some(collect), LPARAM((&raw mut handles) as isize)) };
-    let own = std::process::id();
     let explorer = system_explorer();
     let desktops = Desktops::new();
     handles
@@ -84,30 +85,42 @@ pub fn app_windows() -> Vec<AppWindow> {
             if !has_button(hwnd) || (elsewhere && !desktops.is_elsewhere(hwnd)) {
                 return None;
             }
-            let mut pid = 0;
-            // SAFETY: a valid out pointer; a window that has gone returns 0.
-            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-            if pid == 0 || pid == own {
-                return None;
-            }
-            let process = Process::open(pid);
-            let exe = process.as_ref().and_then(Process::image_path);
-            let is_explorer = exe
-                .as_deref()
-                .zip(explorer.as_deref())
-                .is_some_and(|(exe, explorer)| exe.eq_ignore_ascii_case(explorer));
-            let app_id = window_app_id(hwnd)
-                .or_else(|| process.as_ref().and_then(Process::app_id))
-                .or_else(|| is_explorer.then(|| EXPLORER_APP_ID.to_owned()));
-            Some(AppWindow {
-                id: WindowId(hwnd.0 as isize),
-                app_id,
-                exe,
-                elsewhere,
-            })
+            describe(hwnd, explorer.as_deref(), elsewhere)
         })
-        .filter(|w| w.app_id.is_some() || w.exe.is_some())
         .collect()
+}
+
+/// Whose window it is; `None` for this process's own and when nothing names its app.
+fn describe(hwnd: HWND, explorer: Option<&str>, elsewhere: bool) -> Option<AppWindow> {
+    if is_own(hwnd) {
+        return None;
+    }
+    let process = Process::of(hwnd);
+    let exe = process.as_ref().and_then(Process::image_path);
+    let is_explorer = exe
+        .as_deref()
+        .zip(explorer)
+        .is_some_and(|(exe, explorer)| exe.eq_ignore_ascii_case(explorer));
+    let app_id = window_app_id(hwnd)
+        .or_else(|| process.as_ref().and_then(Process::app_id))
+        .or_else(|| is_explorer.then(|| EXPLORER_APP_ID.to_owned()));
+    (app_id.is_some() || exe.is_some()).then_some(AppWindow {
+        id: WindowId(hwnd.0 as isize),
+        app_id,
+        exe,
+        elsewhere,
+    })
+}
+
+/// Whose window `window` is, and when the program was started, as far as Windows says.
+#[must_use]
+pub fn owner(window: WindowId) -> Option<(AppWindow, Option<Moment>)> {
+    let hwnd = window.hwnd();
+    let started = Process::of(hwnd).and_then(|process| process.started());
+    Some((
+        describe(hwnd, system_explorer().as_deref(), cloaked(hwnd))?,
+        started,
+    ))
 }
 
 /// The window in front, if it is another program's.
@@ -305,11 +318,16 @@ pub(crate) fn is_own(hwnd: HWND) -> bool {
 }
 
 pub(crate) fn is_desktop(hwnd: HWND) -> bool {
+    DESKTOP_CLASSES.contains(&class_name(hwnd).as_str())
+}
+
+/// The beginning of the name of a window's class, 31 units at most; empty for a window that has
+/// gone.
+pub(crate) fn class_name(hwnd: HWND) -> String {
     let mut class = [0u16; 32];
     // SAFETY: the buffer and its length match; the class name is the window's own data.
     let len = unsafe { GetClassNameW(hwnd, &mut class) };
-    let class = String::from_utf16_lossy(&class[..usize::try_from(len).unwrap_or(0)]);
-    DESKTOP_CLASSES.contains(&class.as_str())
+    String::from_utf16_lossy(&class[..usize::try_from(len).unwrap_or(0)])
 }
 
 /// The AppUserModelID set on the window itself, as browsers do for their web apps.
@@ -370,6 +388,22 @@ impl Process {
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
         // SAFETY: a new handle that nothing else closes.
         Some(Self(unsafe { OwnedHandle::new(handle) }))
+    }
+
+    /// The process of a window; `None` when it cannot be asked.
+    fn of(hwnd: HWND) -> Option<Self> {
+        let mut pid = 0;
+        // SAFETY: a valid out pointer; a window that has gone leaves 0.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        (pid != 0).then(|| Self::open(pid)).flatten()
+    }
+
+    pub(crate) fn started(&self) -> Option<Moment> {
+        let mut times = [FILETIME::default(); 4];
+        let [started, ended, kernel, user] = &mut times;
+        // SAFETY: a live handle and four valid out pointers.
+        unsafe { GetProcessTimes(self.0.raw(), started, ended, kernel, user) }.ok()?;
+        Some(Moment::from_file_time(*started))
     }
 
     pub(crate) fn image_path(&self) -> Option<String> {

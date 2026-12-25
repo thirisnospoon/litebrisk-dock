@@ -32,6 +32,7 @@ impl Dock {
                 Err(error) => self.log.warn(format_args!("{error}")),
             }
         }
+        self.watch_keys(window);
     }
 
     pub(crate) fn takes_alt_tab(&self) -> bool {

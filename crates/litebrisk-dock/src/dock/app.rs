@@ -1,6 +1,7 @@
 //! The dock's behaviour: what each event changes, and how a frame is made from that.
 
 mod area;
+mod arrivals;
 mod attention;
 mod bin;
 mod carry;
@@ -8,8 +9,12 @@ mod changeover;
 mod cover;
 mod drops;
 mod keys;
+mod launches;
+mod levels;
 mod marks;
 mod menu;
+mod menus;
+mod minimizing;
 mod options;
 mod previews;
 mod side;
@@ -25,27 +30,35 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use domain::apps::{self as arrangement, AppKey};
+use domain::clock::FrameClock;
 use domain::magnify::{Hover, Layout};
 use domain::recent::Recent;
 use domain::row::Row as IconRow;
 use domain::spring::Spring;
 use platform::appbar::{AppBar, AppBarNotice};
 use platform::apps::{self, WindowId, WindowWatch};
+use platform::bluetooth::{BluetoothNotice, ConnectionWatch};
+use platform::compose::RectF;
 use platform::drop_files::FileDrops;
 use platform::fullscreen::FrontWatch;
+use platform::menus::MenuWatch;
+use platform::minimizing::MinimizeWatch;
 use platform::monitor::Monitor;
 use platform::recent_files::OpenedBy;
 use platform::recycle_bin;
 use platform::shell::Pixels;
+use platform::show_desktop::ShownDesktop;
 use platform::taken_keys::TakenKeys;
 use platform::taskband::Marks;
 use platform::taskbar::{self, ShowWatch};
 use platform::text::Fonts;
 use platform::window::{Button, Event, Handler, HitRegion, WindowRef};
-use platform::{PointPx, RectPx, event_loop};
+use platform::{PointPx, RectPx, event_loop, system};
 use store::cache::{Cache, CachedIcon};
 use store::{DataDir, Log, Pin, Place, Settings};
 
+use super::day::Click;
+use super::genie::Motion;
 use super::geometry::Geometry;
 use side::Untold;
 pub(crate) use side::{Common, News};
@@ -54,9 +67,11 @@ use super::launchpad::{self, Opening, Request};
 use super::scene::{Marked, Presence, Scene, Tiling};
 use super::settings;
 use super::style::{self, Proportions};
+use super::unfold::Unfold;
 use super::worker::{Done, Job, Opener, Running, Worker};
 use crate::EXIT_BY_USER;
 use crate::dock::menu::{self as menu_rows, Command, Row};
+use crate::minimizing::AnimationOwner;
 use crate::taskbar::TaskbarOwner;
 use area::{
     CLOCK_TIMER, COVER_TIMER, GATHER_TIMER, LANGUAGE_TIMER, Notifications, PANEL_TIMER,
@@ -67,6 +82,8 @@ use bin::Bin;
 use carry::{Badge, Carry, Flight};
 use changeover::{ARRIVE_TIMER, Changeover};
 use keys::Keyed;
+use launches::{LAUNCH_TIMER, Launches};
+use levels::{FLYOUT_TIMER, Levels};
 use menu::Menu;
 use options::Autostart;
 use previews::{PREVIEW_TIMER, Previews};
@@ -88,6 +105,9 @@ const SHELL_WAIT: Duration = Duration::from_secs(60);
 /// How long the first picture waits for what it shows. Past this, what is still missing
 /// comes in later.
 const FIRST_LOOK: Duration = Duration::from_millis(80);
+
+/// A frame at 60 Hz, for when the compositor does not say how long one lasts.
+const FRAME: Duration = Duration::from_micros(16_667);
 
 /// Why an item is on the dock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +152,16 @@ pub(crate) struct Dock {
     /// `None` without a data folder: the dock then runs but leaves the taskbar alone, because
     /// it could not record what to restore.
     taskbar: Option<TaskbarOwner>,
+    /// Likewise for Windows' own minimize animation. The main dock's.
+    animation: Option<AnimationOwner>,
+    minimizing: Option<MinimizeWatch>,
+    menu_watch: Option<MenuWatch>,
+    bluetooth: Option<ConnectionWatch>,
+    /// Heard since the card's keeper last asked.
+    connections: Vec<BluetoothNotice>,
+    /// Windows to animate.
+    motions: Vec<Motion>,
+    launches: Launches,
     /// Where pins are saved; `None` without a data folder.
     settings_path: Option<PathBuf>,
     /// Likewise for the launchpad's order.
@@ -150,11 +180,15 @@ pub(crate) struct Dock {
     /// The launchpad's item was clicked or the Windows key pressed, then.
     launchpad_click: Option<Instant>,
     launchpad_open: bool,
+    /// It is time to get the launchpad's backdrop ready.
+    backdrop_due: bool,
     /// A program fills the monitor and the dock is hidden; and what Explorer said of it.
     covered: bool,
     told_covered: bool,
     /// Tells when the window in front becomes full screen.
     front: Option<FrontWatch>,
+    /// What the corner of the screen put away.
+    shown_desktop: ShownDesktop,
     /// Takes Alt+Tab and the dock's shortcuts from Windows.
     taken_keys: Option<TakenKeys>,
     /// What programs put on the buttons of their windows.
@@ -167,6 +201,9 @@ pub(crate) struct Dock {
     keyed: Option<Keyed>,
     /// Turns to another keyboard layout not made yet; `true` for the next one.
     layout_turns: Vec<bool>,
+    levels: Levels,
+    /// The clock was clicked.
+    clock_click: Option<Click>,
     /// The switcher's pictures are due.
     switch_due: bool,
     /// The windows here, the last used first.
@@ -227,8 +264,10 @@ pub(crate) struct Dock {
     flight: Option<Flight>,
     badge: Badge,
     layout: Layout,
-    /// When the last frame was made, while an animation runs.
-    last_frame: Option<Instant>,
+    /// Where the panels above the dock showed in the last frame.
+    covers: [Option<RectPx>; 4],
+    /// Of the frames made while something moves.
+    clock: FrameClock,
     dirty: bool,
     /// The whole window takes the pointer (while magnified), not just the resting background.
     expanded: bool,
@@ -312,17 +351,30 @@ impl Dock {
             untold: Untold::default(),
             launchpad_click: None,
             launchpad_open: false,
+            backdrop_due: false,
             covered: false,
             told_covered: false,
             front: None,
+            shown_desktop: ShownDesktop::default(),
             taken_keys: None,
             marks: HashMap::new(),
             marks_asked: false,
             drops: None,
             keyed: None,
             layout_turns: Vec::new(),
+            levels: Levels::default(),
+            clock_click: None,
             switch_due: false,
             recent: Recent::default(),
+            animation: data
+                .as_ref()
+                .map(|data| AnimationOwner::new(data.animation_journal())),
+            minimizing: None,
+            menu_watch: None,
+            bluetooth: None,
+            connections: Vec::new(),
+            motions: Vec::new(),
+            launches: Launches::default(),
             taskbar: data.map(|data| TaskbarOwner::new(data.journal())),
             icons: HashMap::new(),
             row: IconRow::new(items.len(), style::ROW_SETTLE),
@@ -355,7 +407,8 @@ impl Dock {
             panel_edge: Spring::new(panel_left, style::PANEL_SETTLE),
             pressed: None,
             layout: Layout::default(),
-            last_frame: None,
+            covers: [None; 4],
+            clock: FrameClock::default(),
             dirty: true,
             expanded: false,
             notifications,
@@ -418,8 +471,14 @@ impl Dock {
             self.wait_for_shell(window);
         }
         self.watch_windows(window);
+        self.watch_minimizing(window);
         self.look_for_cover(window);
         self.watch_switching(window);
+        self.give_flyout_back();
+        self.give_windows_back();
+        self.watch_levels(window);
+        self.watch_menus(window);
+        self.watch_bluetooth(window);
         self.accept_files(window);
         self.request_titles();
         self.update_clock(window);
@@ -468,16 +527,17 @@ impl Dock {
         if self.covered || (!self.dirty && self.is_settled()) {
             return false;
         }
-        let now = Instant::now();
-        if let Some(last) = self.last_frame {
-            self.hover.step(now - last);
-            self.panel_edge.step(now - last);
-            self.notifications.opening.step(now - last);
-            self.menu.opening.step(now - last);
-            self.tip.opening.step(now - last);
-            self.previews.opening.step(now - last);
-            self.step_carry(window, now - last);
-            self.step_hops(window, now - last);
+        let step = self.time_step();
+        if !step.is_zero() {
+            self.hover.step(step);
+            self.panel_edge.step(step);
+            self.notifications.opening.step(step);
+            self.notifications.switches.step(step);
+            self.menu.opening.step(step);
+            self.tip.opening.step(step);
+            self.previews.opening.step(step);
+            self.step_carry(window, step);
+            self.step_hops(window, step);
         }
         if let Some(pointer) = self.pointer {
             self.last_pointer = pointer;
@@ -493,8 +553,17 @@ impl Dock {
             self.build_scene(window);
         }
         self.refresh_menu();
-        if let Err(error) = self.place_previews() {
+        let placed = self
+            .place_previews()
+            .and_then(|()| self.place_overflow())
+            .and_then(|()| self.place_menu());
+        if let Err(error) = placed {
             self.log.warn(format_args!("{error}"));
+        }
+        let covers = self.covers();
+        if self.covers != covers {
+            self.covers = covers;
+            self.apply_hit_region(window);
         }
         if let Some(scene) = &self.scene {
             let drawn = scene
@@ -509,8 +578,6 @@ impl Dock {
                     &self.lifts(),
                     self.panel_edge.value(),
                 )
-                .and_then(|()| self.place_overflow())
-                .and_then(|()| self.place_menu())
                 .and_then(|()| self.place_carried())
                 .and_then(|()| self.place_tip())
                 .and_then(|()| scene.commit());
@@ -525,7 +592,9 @@ impl Dock {
         }
 
         self.dirty = false;
-        self.last_frame = (!self.is_settled()).then_some(now);
+        if self.is_settled() {
+            self.clock.reset();
+        }
         if self.hover.is_settled()
             && self.hover.value() == 0.0
             && self.pointer.is_none()
@@ -536,11 +605,22 @@ impl Dock {
         true
     }
 
+    /// The time from the last frame shown to the one made now. Zero for the first one of a motion.
+    fn time_step(&mut self) -> Duration {
+        let Some(Ok((next, period))) = self.scene.as_ref().map(Scene::next_frame) else {
+            // Without the compositor's word, motion still comes to its end.
+            return FRAME;
+        };
+        // After a frame that took long motion goes on from where it was rather than jump ahead.
+        self.clock.step(next, period).min(2 * period.max(FRAME / 2))
+    }
+
     /// Whether nothing moves.
     fn is_settled(&self) -> bool {
         self.hover.is_settled()
             && self.panel_edge.is_settled()
             && self.notifications.opening.is_settled()
+            && self.notifications.switches.is_settled()
             && self.menu.opening.is_settled()
             && self.tip.opening.is_settled()
             && self.previews.opening.is_settled()
@@ -579,7 +659,7 @@ impl Dock {
                 self.draw_menu();
                 self.show_carried();
                 self.restore_tip();
-                self.draw_previews();
+                self.draw_previews(window);
             }
             Err(error) => self.log.error(format_args!("{error}")),
         }
@@ -1129,7 +1209,7 @@ impl Dock {
     ///
     /// Windows on other virtual desktops do not count, as on the taskbar: the user may have
     /// switched since the last listing, and bringing one forward would switch back.
-    fn open(&mut self, index: usize) {
+    fn open(&mut self, window: WindowRef, index: usize) {
         let Some(item) = self.items.get(index) else {
             return;
         };
@@ -1144,23 +1224,25 @@ impl Dock {
             .filter(|&window| apps::is_here(window))
             .collect();
         let Some(&front) = windows.first() else {
-            self.launch(item.name.clone());
+            let name = item.name.clone();
+            self.launch(window, name);
             return;
         };
         let foreground = apps::foreground();
         match windows.last() {
             Some(&last) if foreground.is_some_and(|f| windows.contains(&f)) => {
                 if windows.len() == 1 {
-                    apps::minimize(last);
+                    self.minimize(last);
                 } else {
-                    apps::activate(last);
+                    self.bring(last);
                 }
             }
-            _ => apps::activate(front),
+            _ => self.bring(front),
         }
     }
 
-    fn launch(&self, name: String) {
+    fn launch(&mut self, window: WindowRef, name: String) {
+        self.expect_window(window, &name);
         self.submit(Job::Launch {
             name,
             elevated: false,
@@ -1174,12 +1256,18 @@ impl Dock {
     }
 
     /// Starts the item again, for another window, as a middle click on the taskbar does.
-    fn open_another(&self, index: Option<usize>) {
+    fn open_another(&mut self, window: WindowRef, index: Option<usize>) {
         if let Some(item) = index.and_then(|index| self.items.get(index))
             && matches!(item.kind, Kind::Pin(_) | Kind::Running)
         {
-            self.launch(item.name.clone());
+            let name = item.name.clone();
+            self.launch(window, name);
         }
+    }
+
+    /// The monitor to get the launchpad's backdrop ready for, once after the start.
+    pub(crate) fn take_backdrop_due(&mut self) -> Option<String> {
+        std::mem::take(&mut self.backdrop_due).then(|| self.monitor.clone())
     }
 
     /// Has the launchpad opened, or closed when it is open.
@@ -1239,6 +1327,11 @@ impl Dock {
         requests: Vec<Request>,
     ) {
         self.note_launchpad(window, open);
+        for request in &requests {
+            if let Request::Launch(name) = request {
+                self.expect_window(window, name);
+            }
+        }
         let Some(worker) = &self.worker else {
             return;
         };
@@ -1391,20 +1484,6 @@ impl Dock {
             right: geometry.panel_right.ceil() as i32 + 1,
             bottom: geometry.background_bottom as i32 + 1,
         };
-        let overflow = self.overflow_rect();
-        let overflow = RectPx {
-            left: overflow.left as i32,
-            top: overflow.top as i32,
-            right: overflow.right as i32,
-            bottom: overflow.bottom as i32,
-        };
-        let menu = self.menu_rect();
-        let menu = RectPx {
-            left: menu.left as i32,
-            top: menu.top as i32,
-            right: menu.right as i32,
-            bottom: menu.bottom as i32,
-        };
         let has_panel = geometry.panel_right > geometry.panel_left;
         let mut rects = vec![row];
         rects.extend(has_panel.then_some(panel));
@@ -1415,15 +1494,24 @@ impl Dock {
             right: corner.right as i32,
             bottom: corner.bottom as i32,
         }));
-        rects.extend((has_panel && self.notifications_open()).then_some(overflow));
-        rects.extend(self.menu_is_open().then_some(menu));
-        rects.extend(self.tip_region());
-        rects.extend(self.previews_region());
+        rects.extend(self.covers().into_iter().flatten());
         rects.extend(self.hop_regions());
         let shown = rects.as_slice();
         if let Err(error) = window.set_hit_region(HitRegion::Rects(shown)) {
             self.log.warn(format_args!("{error}"));
         }
+    }
+
+    /// Where the panels above the dock show, also while they open and close.
+    fn covers(&self) -> [Option<RectPx>; 4] {
+        let scale = self.geometry.scale;
+        let cover = |panel: &Unfold, rect: RectF| panel.cover(rect.bottom, scale);
+        [
+            cover(&self.notifications.opening, self.overflow_rect()),
+            cover(&self.menu.opening, self.menu_rect()),
+            cover(&self.previews.opening, self.previews_rect()),
+            self.tip_region(),
+        ]
     }
 
     /// The item under a client point in the current frame.
@@ -1465,7 +1553,16 @@ impl Dock {
                 }));
             }
             let pin = match item.kind {
-                Kind::Launchpad => None,
+                Kind::Launchpad => {
+                    if let Some(system) = system::system_folder() {
+                        rows = menu_rows::system_rows(&system);
+                        rows.push(Row {
+                            separated: true,
+                            ..menu_rows::exit_row()
+                        });
+                    }
+                    None
+                }
                 Kind::RecycleBin => {
                     rows = bin::menu(name);
                     None
@@ -1528,6 +1625,14 @@ impl Dock {
         self.watch = None;
         self.windows = None;
         self.appbar = None;
+        self.minimizing = None;
+        self.menu_watch = None;
+        self.bluetooth = None;
+        if let Some(animation) = self.animation.take()
+            && restore_taskbar
+        {
+            animation.restore(&self.log);
+        }
         if let Some(mut taskbar) = self.taskbar.take() {
             if restore_taskbar {
                 taskbar.restore(&self.log);
@@ -1615,12 +1720,12 @@ impl Dock {
                 if let Some((index, _)) = self.pressed.take()
                     && self.item_at(point) == Some(index)
                 {
-                    self.open(index);
+                    self.open(window, index);
                 }
                 self.dirty = true;
             }
             Event::ButtonUp(Button::Right, point) => self.show_menu(window, point),
-            Event::MiddleClick(point) => self.open_another(self.item_at(point)),
+            Event::MiddleClick(point) => self.open_another(window, self.item_at(point)),
             Event::ButtonDown(Button::Right, _) => {}
             Event::DpiChanged | Event::DisplayChanged => {
                 self.relayout(window);
@@ -1649,10 +1754,15 @@ impl Dock {
             // The taskbars are the main dock's to hide.
             Event::AppBar(AppBarNotice::StateChanged) if self.is_side() => self.reserve_edge(),
             Event::TaskbarShown | Event::AppBar(AppBarNotice::StateChanged) => {
-                if taskbar::is_visible() {
-                    self.log.info(format_args!("the taskbar was shown again"));
-                }
+                let visible = taskbar::is_visible();
+                let began = Instant::now();
                 self.hide_taskbar();
+                if visible {
+                    self.log.info(format_args!(
+                        "the taskbar was shown again and hidden in {:.1} ms",
+                        began.elapsed().as_secs_f32() * 1000.0
+                    ));
+                }
                 self.claim_tray();
             }
             Event::AppBar(AppBarNotice::PositionChanged) => self.take_edge(),
@@ -1661,6 +1771,7 @@ impl Dock {
                 self.look_for_cover(window);
             }
             Event::FrontResized => self.look_for_cover(window),
+            Event::Minimized => self.note_minimized(),
             Event::Timer(COVER_TIMER) => {
                 window.kill_timer(COVER_TIMER);
                 self.update_cover(window);
@@ -1700,16 +1811,26 @@ impl Dock {
             Event::Timer(TIP_TIMER) => self.tip_due(window),
             Event::Timer(TRAY_TIMER) => self.show_tray_icons(window),
             Event::Timer(PANEL_TIMER) => self.focus_panel(window),
+            Event::VolumeKey(key) => self.press_volume(key),
             Event::KeyboardUsed(key) => self.key_used(window, key),
             Event::Timer(LANGUAGE_TIMER) => self.update_language(window),
             Event::Timer(GATHER_TIMER) => {
                 window.kill_timer(GATHER_TIMER);
                 self.gather_programs();
+                self.backdrop_due = true;
             }
             Event::Timer(SWITCH_TIMER) => self.switch_is_due(window),
             Event::Timer(ARRIVE_TIMER) => self.arrive(window),
             Event::Timer(UPDATE_TIMER) => self.update_timer_due(window),
             Event::Asked(what) => self.asked(window, what),
+            Event::Bluetooth(notice) => self.note_bluetooth(notice),
+            // The menu waits to be taken, or one has closed; the loop looks after each event.
+            Event::MenuOpened => {}
+            Event::Brightness(percent) => self.brightness_changed(window, percent),
+            Event::FlyoutHidden => self.show_brightness(),
+            Event::WindowShown => self.window_shown(window),
+            Event::Timer(LAUNCH_TIMER) => self.stop_expecting(window),
+            Event::Timer(FLYOUT_TIMER) => self.flyout_due(window),
             Event::Timer(_) => {}
             // Handled by the notification area above; nothing else asks for them.
             Event::Activated { .. }
@@ -1787,14 +1908,26 @@ fn item_rows(item: &Item) -> Vec<Row> {
             "Show in folder",
         ));
     }
+    if is_explorer(item) {
+        let places = menu_rows::place_rows(&system::drives());
+        let below = !rows.is_empty();
+        rows.extend(places.into_iter().enumerate().map(|(at, row)| Row {
+            separated: row.separated || (at == 0 && below),
+            ..row
+        }));
+    }
     rows
+}
+
+fn is_explorer(item: &Item) -> bool {
+    let explorer = AppKey::new(Some("Microsoft.Windows.Explorer"), None);
+    let exe = item.key.exe();
+    item.key.same_app(&explorer) || exe.is_some_and(|exe| exe.ends_with(r"\explorer.exe"))
 }
 
 /// Whose recent files the menu of an item shows.
 fn opened_by(item: &Item) -> Option<OpenedBy> {
-    let explorer = AppKey::new(Some("Microsoft.Windows.Explorer"), None);
-    let exe = item.key.exe();
-    if item.key.same_app(&explorer) || exe.is_some_and(|exe| exe.ends_with(r"\explorer.exe")) {
+    if is_explorer(item) {
         return Some(OpenedBy::Explorer);
     }
     Some(match drops::opener(item)? {

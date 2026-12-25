@@ -6,18 +6,20 @@ raising it.
 
 | Measure | Limit | Measured |
 |---|---|---|
-| `litebrisk-dock.exe` size | 3 MB | 1.6 MB |
-| Dock process created to its window visible, median of 3 | 150 ms | 118 ms |
-| Dock process idle, private working set | 25 MB | 15.2 MB |
-| Supervisor process, private working set | 3 MB | 1.3 MB |
+| `litebrisk-dock.exe` size | 3 MB | 2.1 MB |
+| Dock process created to its window visible, median of 3 | 150 ms | 117 ms |
+| Dock process idle, private working set | 25 MB | 15.3 MB |
+| Supervisor process, private working set | 3 MB | 1.4 MB |
 | Cycles on the dock's own threads over 10 s, nothing changing | 0 | 0 |
 | Cycles in the supervisor over 10 s | 0 | 0 |
 
-Measured 2026-12-23 on the reference PC
-(Ryzen 7 7735HS, Radeon 680M, Windows 11), five pinned items, five open windows and twelve
-tray icons, 1920×1080 at 100%. The start was 59 ms
-for version 0.1.0; other programs were at work during the later measurement. On a nearly empty battery with other work running, medians of
-three launches went from 103 to 184 ms.
+Measured 2026-12-25 with version 0.3.0 on the reference PC (Ryzen 7 7735HS, Radeon 680M,
+Windows 11), 1920×1080 at 100%, with the owner's usual programs open.
+
+The start depends on what else the PC does, so versions are compared by launching them in turn.
+Nine launches each on 2026-12-24 gave a median of 129 ms (113 to 132) for a build of that day and
+132 ms (122 to 135) for 0.2.0. Version 0.1.0 had 59 ms on another day and was not compared this way.
+On a nearly empty battery with other work running, medians of three went from 103 to 184 ms.
 
 ## Wakeups
 
@@ -52,6 +54,10 @@ once per size and then only moved by the compositor, which runs in DWM on the GP
 app's own device does almost no work. A hardware device would load the GPU driver into the
 process: about 20 MB more committed private memory on the Radeon 680M, for no visible gain. Hardware
 is the fallback if WARP cannot be created.
+
+The heaps keep what is freed for the next request. After the launchpad has closed and after a
+minimize animation the dock gives it back to Windows (`platform::memory`). Measured by hand after
+two restores and three openings of the launchpad: 21 MB, where one opening left 34 MB before.
 
 ## Start
 

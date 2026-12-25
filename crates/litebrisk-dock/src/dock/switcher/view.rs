@@ -23,11 +23,11 @@ use super::{Candidate, Opening, turn_to};
 use crate::dock::draw::{Frame, LARGE_FILL, draw_background, rounded};
 use crate::dock::style;
 
-const OPEN_SETTLE: Duration = Duration::from_millis(150);
-const LEAVE_SETTLE: Duration = Duration::from_millis(150);
+const OPEN_SETTLE: Duration = Duration::from_millis(260);
+const LEAVE_SETTLE: Duration = Duration::from_millis(200);
 /// The picture growing into its window.
 const GROW_SETTLE: Duration = Duration::from_millis(220);
-const SLIDE_SETTLE: Duration = Duration::from_millis(180);
+const SLIDE_SETTLE: Duration = Duration::from_millis(260);
 /// How much smaller the panel is when it begins to open.
 const OPEN_SCALE: f32 = 0.04;
 const RADIUS: f32 = 14.0;
@@ -273,7 +273,7 @@ impl View {
 
     fn leave(&mut self) {
         self.choosing = false;
-        self.opening = Spring::new(self.opening.value(), LEAVE_SETTLE);
+        self.opening.retime(LEAVE_SETTLE);
         self.opening.set_target(0.0);
         self.dirty = true;
     }

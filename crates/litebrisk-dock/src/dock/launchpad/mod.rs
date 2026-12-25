@@ -3,6 +3,7 @@
 //! [`Library`], so the next opening shows the last known programs at once.
 
 mod board;
+mod corners;
 mod drag;
 mod folder;
 mod gather;
@@ -15,19 +16,20 @@ mod menu;
 mod pages;
 mod parts;
 pub(super) mod picture;
-mod power;
 mod view;
 mod wheel;
 mod worker;
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
 use domain::launchpad::Order;
 use platform::apps::WindowId;
 use platform::monitor::Monitor;
 use platform::session::End;
+use platform::shell::Pixels;
 use platform::window::{Options, Window, WindowRef};
 use store::Log;
 use store::cache::Cache;
@@ -68,6 +70,8 @@ pub(super) enum Request {
 pub(super) struct Launchpad {
     window: Option<Window<View>>,
     library: Library,
+    /// The backdrop made before the first opening.
+    backdrop: Option<Receiver<Pixels>>,
     log: Rc<Log>,
 }
 
@@ -76,8 +80,16 @@ impl Launchpad {
         Self {
             window: None,
             library: Library::default(),
+            backdrop: None,
             log,
         }
+    }
+
+    /// Gets the backdrop for the monitor with this id ready.
+    pub(super) fn prepare(&mut self, monitor: String) {
+        self.backdrop = worker::prepare_backdrop(monitor)
+            .inspect_err(|error| self.log.warn(format_args!("launchpad: {error}")))
+            .ok();
     }
 
     /// Opens it, behind the dock's window `dock` so the dock stays in reach.
@@ -89,8 +101,12 @@ impl Launchpad {
             tool: true,
             no_activate: false,
             composited: true,
+            click_through: false,
         };
-        let library = std::mem::take(&mut self.library);
+        let mut library = std::mem::take(&mut self.library);
+        if let Some(pixels) = self.backdrop.take().and_then(|ready| ready.try_recv().ok()) {
+            library.backdrop.get_or_insert(pixels);
+        }
         let log = Rc::clone(&self.log);
         match Window::create(options, |window| View::new(window, opening, library, log)) {
             Ok(window) => {
@@ -133,6 +149,7 @@ impl Launchpad {
         if let Some(library) = closed {
             self.library = library;
             self.window = None;
+            platform::memory::give_back_freed();
         }
         (drew, requests)
     }

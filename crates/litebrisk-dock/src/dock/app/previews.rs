@@ -3,19 +3,19 @@
 
 use std::time::Duration;
 
-use domain::spring::Spring;
+use platform::PointPx;
 use platform::appbar::AppBarNotice;
 use platform::apps::{self, WindowId};
 use platform::compose::RectF;
 use platform::text::Text;
 use platform::thumbnail::Thumbnail;
 use platform::window::{Button, Event, WindowRef};
-use platform::{PointPx, RectPx};
 
 use super::Dock;
 use crate::dock::previews::{self, Card, Hit};
-use crate::dock::scene::Area;
+use crate::dock::scene::{Area, PreviewsLook};
 use crate::dock::style;
+use crate::dock::unfold::Unfold;
 
 pub(super) const PREVIEW_TIMER: usize = 8;
 /// How long the pointer rests on an icon before its windows show. Between two icons, while
@@ -27,11 +27,9 @@ const CLOSE_DELAY: Duration = Duration::from_millis(250);
 /// The most windows shown; the menu names more.
 const MAX_WINDOWS: usize = 12;
 
-/// One window. Without a picture it still has its title.
 struct Shot {
     window: WindowId,
     title: String,
-    picture: Option<Thumbnail>,
 }
 
 pub(super) struct Previews {
@@ -39,7 +37,7 @@ pub(super) struct Previews {
     item: Option<String>,
     shots: Vec<Shot>,
     cards: Vec<Card>,
-    pub(super) opening: Spring,
+    pub(super) opening: Unfold,
     /// In DIPs.
     size: (f32, f32),
     /// The middle of the icon, in client pixels.
@@ -52,8 +50,6 @@ pub(super) struct Previews {
     pressed: Option<Hit>,
     /// What `PREVIEW_TIMER` is set for.
     waiting: Option<Wait>,
-    /// Where the pictures were last put, and how opaque.
-    placed: Option<(i32, i32, u8)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,7 +65,7 @@ impl Default for Previews {
             item: None,
             shots: Vec::new(),
             cards: Vec::new(),
-            opening: Spring::new(0.0, style::OVERFLOW_SETTLE),
+            opening: Unfold::default(),
             size: (0.0, 0.0),
             center: 0.0,
             above: 0.0,
@@ -77,7 +73,6 @@ impl Default for Previews {
             hover: None,
             pressed: None,
             waiting: None,
-            placed: None,
         }
     }
 }
@@ -159,23 +154,22 @@ impl Dock {
         // The front one comes first in the list; cards keep their places instead.
         windows.sort_unstable();
         windows.truncate(MAX_WINDOWS);
+        if windows.is_empty() {
+            return self.close_previews(window);
+        }
+        let sizes: Vec<(f32, f32)> = windows
+            .iter()
+            .map(|&id| {
+                // A window that has just closed has none; the next listing takes it away.
+                let size = Thumbnail::new(window, id).ok().and_then(|shot| shot.size());
+                size.map_or((0.0, 0.0), |(w, h)| (w as f32 / scale, h as f32 / scale))
+            })
+            .collect();
         let shots: Vec<Shot> = windows
             .into_iter()
             .map(|id| Shot {
                 window: id,
                 title: apps::title(id),
-                // A window that has just closed has none; the next listing takes it away.
-                picture: Thumbnail::new(window, id).ok(),
-            })
-            .collect();
-        if shots.is_empty() {
-            return self.close_previews(window);
-        }
-        let sizes: Vec<(f32, f32)> = shots
-            .iter()
-            .map(|shot| {
-                let size = shot.picture.as_ref().and_then(Thumbnail::size);
-                size.map_or((0.0, 0.0), |(w, h)| (w as f32 / scale, h as f32 / scale))
             })
             .collect();
         let room = geometry.window.width() as f32 / scale - 2.0 * style::SIDE_MARGIN;
@@ -192,11 +186,14 @@ impl Dock {
             above,
             ..Previews::default()
         };
-        self.previews.opening.set_target(1.0);
+        if before.item.as_deref() != Some(name) {
+            self.previews.opening.change();
+        }
+        self.previews.opening.open();
         // The cards carry the names.
         self.update_tip(window);
         self.relayout(window);
-        self.draw_previews();
+        self.draw_previews(window);
     }
 
     pub(super) fn close_previews(&mut self, window: WindowRef) {
@@ -204,11 +201,10 @@ impl Dock {
         if self.previews.item.take().is_none() {
             return;
         }
-        // The compositor drops the pictures at once; the frame around them fades.
-        self.previews.shots.clear();
         self.previews.pressed = None;
-        self.previews.opening.set_target(0.0);
+        self.previews.opening.close();
         self.previews.hover = None;
+        self.show_preview_highlight();
         if std::mem::take(&mut self.previews.inside) {
             // The pointer is over what was there; if it is still over the dock, its next move
             // tells.
@@ -256,7 +252,7 @@ impl Dock {
         }
     }
 
-    fn previews_rect(&self) -> RectF {
+    pub(super) fn previews_rect(&self) -> RectF {
         let scale = self.geometry.scale;
         let width = (self.previews.size.0 * scale).round();
         let margin = (style::SIDE_MARGIN * scale).round();
@@ -273,20 +269,8 @@ impl Dock {
         }
     }
 
-    pub(super) fn previews_region(&self) -> Option<RectPx> {
-        self.previews_open().then(|| {
-            let rect = self.previews_rect();
-            RectPx {
-                left: rect.left as i32,
-                top: rect.top as i32,
-                right: rect.right as i32,
-                bottom: rect.bottom as i32,
-            }
-        })
-    }
-
-    /// Draws the cards' frames and titles into the scene.
-    pub(super) fn draw_previews(&mut self) {
+    /// Draws the cards into the scene.
+    pub(super) fn draw_previews(&mut self, window: WindowRef) {
         if !self.previews_open() {
             return;
         }
@@ -302,69 +286,58 @@ impl Dock {
             })
             .collect();
         let close = self.notifications.glyph(style::CLOSE_GLYPH, scale);
-        if let Some(scene) = &mut self.scene
-            && let Err(error) = scene.set_previews(
-                self.previews.size,
-                &self.previews.cards,
-                &titles,
-                close.as_ref(),
-                scale,
-            )
-        {
-            self.log.warn(format_args!("{error}"));
+        let name = self.previews.item.as_ref();
+        let icon = name.and_then(|name| self.icons.get(name)?.as_ref());
+        let windows: Vec<WindowId> = self.previews.shots.iter().map(|shot| shot.window).collect();
+        if let Some(scene) = &mut self.scene {
+            let look = PreviewsLook {
+                cards: &self.previews.cards,
+                windows: &windows,
+                titles: &titles,
+                icon,
+                close: close.as_ref(),
+            };
+            match scene.set_previews(window, &look, scale) {
+                Ok(None) => {}
+                Ok(Some(error)) | Err(error) => self.log.warn(format_args!("previews: {error}")),
+            }
         }
-        self.previews.placed = None;
         self.show_preview_highlight();
     }
 
     fn show_preview_highlight(&mut self) {
         let scale = self.geometry.scale;
         let hit = self.previews.pressed.or(self.previews.hover);
-        let rect = hit.and_then(|hit| match hit {
-            Hit::Card(index) => self.previews.cards.get(index).map(|card| card.rect),
-            Hit::Close(index) => self.previews.cards.get(index).map(|card| card.close),
-        });
-        let rect = rect.map(|rect| scaled(&rect, scale));
+        let on = hit.map(|(Hit::Card(index) | Hit::Close(index))| index);
+        let card = on.and_then(|index| self.previews.cards.get(index));
+        let rect = card.map(|card| scaled(&card.rect, scale));
+        let closing = matches!(hit, Some(Hit::Close(_)));
+        let pressed = self.previews.pressed.is_some() && !closing;
         if let Some(scene) = &self.scene
-            && let Err(error) =
-                scene.set_highlight(Area::Previews, rect, self.previews.pressed.is_some(), scale)
+            && let Err(error) = scene
+                .set_highlight(Area::Previews, rect, pressed, scale)
+                .and_then(|()| scene.show_close(on, closing))
         {
             self.log.warn(format_args!("{error}"));
         }
         self.dirty = true;
     }
 
-    /// Moves the previews for this frame, and the pictures with them.
+    /// Moves the previews for this frame, and drops the pictures once they have closed.
     pub(super) fn place_previews(&mut self) -> platform::Result<()> {
-        let scale = self.geometry.scale;
-        let open = self.previews.opening.value();
         let rect = self.previews_rect();
-        if let Some(scene) = &self.scene {
-            scene.place_previews(rect.left, rect.top, open, scale)?;
-        }
-        let rise = ((1.0 - open) * style::OVERFLOW_RISE * scale).round();
-        let (left, top) = (rect.left as i32, (rect.top + rise) as i32);
-        let opacity = (open.clamp(0.0, 1.0) * 255.0) as u8;
-        if self.previews.placed == Some((left, top, opacity)) {
-            return Ok(());
-        }
-        for (card, shot) in self.previews.cards.iter().zip(&self.previews.shots) {
-            let Some(picture) = &shot.picture else {
-                continue;
-            };
-            let place = scaled(&card.picture, scale);
-            let place = RectPx {
-                left: left + place.left as i32,
-                top: top + place.top as i32,
-                right: left + place.right as i32,
-                bottom: top + place.bottom as i32,
-            };
-            if let Err(error) = picture.show(place, opacity) {
-                self.log.warn(format_args!("{error}"));
+        self.previews.opening.aim(rect);
+        let look = self.previews.opening.look(rect.bottom);
+        if self.previews.opening.is_gone() && !self.previews.shots.is_empty() {
+            self.previews.shots.clear();
+            if let Some(scene) = &mut self.scene {
+                scene.clear_previews()?;
             }
         }
-        self.previews.placed = Some((left, top, opacity));
-        Ok(())
+        let scene = self.scene.as_ref();
+        scene.map_or(Ok(()), |scene| {
+            scene.place_previews(&look, rect, self.geometry.scale)
+        })
     }
 
     /// Handles an event over the previews. False when the rest of the dock should see it.
@@ -432,7 +405,7 @@ impl Dock {
         let target = shot.window;
         match hit {
             Hit::Card(_) => {
-                apps::activate(target);
+                self.bring(target);
                 self.close_previews(window);
             }
             // The card goes when the window does: it may ask the user to save first.

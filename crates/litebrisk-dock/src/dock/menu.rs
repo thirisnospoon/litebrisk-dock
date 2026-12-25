@@ -115,6 +115,10 @@ pub(crate) struct Row {
     pub(crate) separated: bool,
 }
 
+/// Windows' own dialog, by its place in the shell.
+const RUN: &str = "shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}";
+const TERMINAL: &str = r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
+
 /// The most characters of a window's title in a menu.
 const MAX_TITLE: usize = 48;
 /// The most windows a menu lists.
@@ -220,6 +224,71 @@ fn same_label(one: &Row, other: &Row) -> bool {
 /// Ends the dock, by its name: next to apps a bare "Exit" would read as theirs.
 pub(crate) fn exit_row() -> Row {
     Row::new(Command::Exit, format!("Exit {}", product::NAME))
+}
+
+/// The rows under the launchpad for the parts of Windows its Start button offers. `system` is
+/// Windows' folder of programs.
+pub(crate) fn system_rows(system: &str) -> Vec<Row> {
+    let tool = |file: &str| format!(r"{system}\{file}");
+    let open = |name: String, label: &str| Row::new(Command::Open(name), label);
+    let settings = |page, label: &str| Row::new(Command::Settings(page), label);
+    let groups = [
+        vec![
+            open(RUN.into(), "Run"),
+            open(TERMINAL.into(), "Terminal"),
+            Row::new(
+                Command::OpenElevated(TERMINAL.into()),
+                "Terminal as administrator",
+            ),
+            open(tool("Taskmgr.exe"), "Task Manager"),
+        ],
+        vec![
+            settings("ms-settings:", "Settings"),
+            open("shell:ControlPanelFolder".into(), "Control Panel"),
+            settings("ms-settings:appsfeatures", "Installed apps"),
+        ],
+        vec![
+            open(tool("devmgmt.msc"), "Device Manager"),
+            open(tool("diskmgmt.msc"), "Disk Management"),
+            open(tool("eventvwr.msc"), "Event Viewer"),
+            settings("ms-settings:about", "About this PC"),
+        ],
+    ];
+    grouped(groups)
+}
+
+/// The rows for the user's folders and the `drives` in the menu of File Explorer.
+pub(crate) fn place_rows(drives: &[char]) -> Vec<Row> {
+    let open = |name: &str, label: &str| Row::new(Command::Open(name.into()), label);
+    let folders = vec![
+        open("shell:Desktop", "Desktop"),
+        open("shell:Downloads", "Downloads"),
+        open("shell:Personal", "Documents"),
+        open("shell:My Pictures", "Pictures"),
+    ];
+    let mut computer = vec![open("shell:MyComputerFolder", "This PC")];
+    computer.extend(
+        drives
+            .iter()
+            .take(MAX_LISTED)
+            .map(|drive| open(&format!(r"{drive}:\"), &format!("Drive {drive}:"))),
+    );
+    grouped([folders, computer])
+}
+
+/// The rows of all groups, with a hairline above each group but the first.
+fn grouped<const N: usize>(groups: [Vec<Row>; N]) -> Vec<Row> {
+    let starts = |group: usize, row: usize| group > 0 && row == 0;
+    groups
+        .into_iter()
+        .enumerate()
+        .flat_map(|(group, rows)| {
+            rows.into_iter().enumerate().map(move |(at, row)| Row {
+                separated: starts(group, at),
+                ..row
+            })
+        })
+        .collect()
 }
 
 /// The rows for what an app opened last, under a heading.
@@ -414,6 +483,17 @@ pub(crate) fn step(rows: &[Row], selected: Option<usize>, down: bool) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groups_begin_with_a_hairline_except_the_first() {
+        for rows in [system_rows(r"C:\Windows\System32"), place_rows(&['C', 'D'])] {
+            assert!(!rows[0].separated);
+            assert!(rows.iter().any(|row| row.separated));
+            assert!(rows.iter().all(|row| row.command.is_some()));
+        }
+        let drive = place_rows(&['D']).pop().unwrap();
+        assert_eq!(drive.command, Some(Command::Open("D:\\".into())));
+    }
 
     fn rows() -> Vec<Row> {
         let mut exit = Row::new(Command::Exit, "Exit");

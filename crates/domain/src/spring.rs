@@ -51,6 +51,12 @@ impl Spring {
         self.target = target;
     }
 
+    /// From now on it comes to rest on a new target in `settle`, as [`new`](Self::new) says. It
+    /// keeps its value and speed.
+    pub fn retime(&mut self, settle: Duration) {
+        self.omega = Self::new(self.target, settle).omega;
+    }
+
     /// Whether the spring has reached its target and stopped.
     #[must_use]
     pub fn is_settled(&self) -> bool {

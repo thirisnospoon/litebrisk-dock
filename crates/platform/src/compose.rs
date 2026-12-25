@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use windows::Foundation::Numerics::Matrix3x2;
+use windows::Foundation::Numerics::{Matrix3x2, Matrix4x4};
 use windows::Win32::Foundation::{HMODULE, POINT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
@@ -126,6 +126,45 @@ impl Transform {
     }
 }
 
+/// A shape with level edges above and below, and sides that need not be upright.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Trapezoid {
+    pub top: f32,
+    pub bottom: f32,
+    /// The left and right end of the upper edge, and of the lower one.
+    pub upper: (f32, f32),
+    pub lower: (f32, f32),
+}
+
+impl Trapezoid {
+    /// The projection that takes the rectangle `from` to this shape. Both edges keep their
+    /// proportions, so shapes that share an edge fit together.
+    fn matrix(self, from: RectF) -> Matrix4x4 {
+        let length = |(left, right): (f32, f32)| (right - left).max(1.0);
+        let across = (from.right - from.left).max(1.0);
+        let down = (from.bottom - from.top).max(1.0);
+        // How much farther away the lower edge is.
+        let far = length(self.upper) / length(self.lower);
+        let along = length(self.upper) / across;
+        let (x, y, w) = (
+            (self.lower.0 * far - self.upper.0) / down,
+            (self.bottom * far - self.top) / down,
+            (far - 1.0) / down,
+        );
+        Matrix4x4 {
+            m11: along,
+            m21: x,
+            m22: y,
+            m24: w,
+            m33: 1.0,
+            m41: self.upper.0 - from.left * along - from.top * x,
+            m42: self.top - from.top * y,
+            m44: 1.0 - from.top * w,
+            ..Default::default()
+        }
+    }
+}
+
 /// The GPU device, the window's composition target and the root of its visual tree.
 #[derive(Debug)]
 pub struct Compositor {
@@ -182,6 +221,48 @@ impl Compositor {
 
     pub fn create_layer(&self) -> Result<Layer> {
         Layer::new(&self.dcomp, &self.target)
+    }
+
+    pub(crate) fn device(&self) -> &IDCompositionDesktopDevice {
+        &self.dcomp
+    }
+
+    /// Clips `layer` to `rect`, in pixels from its origin, with round corners.
+    pub fn clip_round(&self, layer: &Layer, rect: RectF, radius: f32) -> Result<()> {
+        const DOING: &str = "round a visual's corners";
+        // SAFETY: a plain call on a live device.
+        let clip = unsafe { self.dcomp.CreateRectangleClip() }.context(DOING)?;
+        // SAFETY: plain values for a live clip.
+        unsafe { clip.SetLeft2(rect.left) }.context(DOING)?;
+        // SAFETY: as above.
+        unsafe { clip.SetTop2(rect.top) }.context(DOING)?;
+        // SAFETY: as above.
+        unsafe { clip.SetRight2(rect.right) }.context(DOING)?;
+        // SAFETY: as above.
+        unsafe { clip.SetBottom2(rect.bottom) }.context(DOING)?;
+        // SAFETY: as above.
+        unsafe { clip.SetTopLeftRadiusX2(radius) }.context(DOING)?;
+        // SAFETY: as above.
+        unsafe { clip.SetTopLeftRadiusY2(radius) }.context(DOING)?;
+        // SAFETY: as above.
+        unsafe { clip.SetTopRightRadiusX2(radius) }.context(DOING)?;
+        // SAFETY: as above.
+        unsafe { clip.SetTopRightRadiusY2(radius) }.context(DOING)?;
+        // SAFETY: as above.
+        unsafe { clip.SetBottomLeftRadiusX2(radius) }.context(DOING)?;
+        // SAFETY: as above.
+        unsafe { clip.SetBottomLeftRadiusY2(radius) }.context(DOING)?;
+        // SAFETY: as above.
+        unsafe { clip.SetBottomRightRadiusX2(radius) }.context(DOING)?;
+        // SAFETY: as above.
+        unsafe { clip.SetBottomRightRadiusY2(radius) }.context(DOING)?;
+        // SAFETY: the clip belongs to the same device as the visual, which keeps it alive.
+        unsafe { layer.visual.SetClip(&clip) }.context(DOING)
+    }
+
+    /// A layer around a visual another call made for this device.
+    pub(crate) fn layer_of(&self, visual: IDCompositionVisual3) -> Result<Layer> {
+        Layer::around(visual, &self.target)
     }
 
     /// Makes an image `width` by `height` pixels and draws it with `draw`, starting transparent.
@@ -340,8 +421,12 @@ impl Layer {
             .context("create a visual")?
             .cast()
             .context("create a visual")?;
+        Self::around(visual, target)
+    }
+
+    fn around(visual: IDCompositionVisual3, target: &IDCompositionTarget) -> Result<Self> {
         // Bilinear filtering for scaled content; nearest neighbour shimmers while icons grow.
-        // SAFETY: a plain call on the new visual.
+        // SAFETY: a plain call on a live visual.
         unsafe { visual.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR) }
             .context("set the interpolation mode")?;
         Ok(Self {
@@ -388,6 +473,12 @@ impl Layer {
         let visual: &IDCompositionVisual2 = &self.visual;
         // SAFETY: the matrix is a valid value for the call.
         unsafe { visual.SetTransform2(&transform.matrix()) }.context("move a visual")
+    }
+
+    /// Shows the part `from` of the layer as `to`; what is around it goes on in the same way.
+    pub fn bend(&self, from: RectF, to: Trapezoid) -> Result<()> {
+        // SAFETY: the matrix is a valid value for the call.
+        unsafe { self.visual.SetTransform2(&to.matrix(from)) }.context("bend a visual")
     }
 
     /// Clips the layer to `rect` in its own coordinates, before its transform; `None` removes
@@ -633,6 +724,44 @@ mod tests {
     }
 
     #[test]
+    fn a_rectangle_is_bent_to_its_corners() {
+        let from = RectF {
+            left: 0.0,
+            top: 200.0,
+            right: 1000.0,
+            bottom: 240.0,
+        };
+        let to = Trapezoid {
+            top: 300.0,
+            bottom: 330.0,
+            upper: (100.0, 900.0),
+            lower: (180.0, 580.0),
+        };
+        let m = to.matrix(from);
+        let at = |x: f32, y: f32| {
+            let w = x * m.m14 + y * m.m24 + m.m44;
+            (
+                (x * m.m11 + y * m.m21 + m.m41) / w,
+                (x * m.m12 + y * m.m22 + m.m42) / w,
+            )
+        };
+        for (point, wanted) in [
+            ((0.0, 200.0), (100.0, 300.0)),
+            ((1000.0, 200.0), (900.0, 300.0)),
+            ((0.0, 240.0), (180.0, 330.0)),
+            ((1000.0, 240.0), (580.0, 330.0)),
+            // The middle of an edge stays in its middle.
+            ((500.0, 240.0), (380.0, 330.0)),
+        ] {
+            let (x, y) = at(point.0, point.1);
+            assert!(
+                (x - wanted.0).abs() < 0.05 && (y - wanted.1).abs() < 0.05,
+                "{x} {y}"
+            );
+        }
+    }
+
+    #[test]
     fn a_dropped_compositor_lets_the_device_go() {
         let options = Options {
             class: "LitebriskComposeTest",
@@ -641,6 +770,7 @@ mod tests {
             tool: true,
             no_activate: true,
             composited: true,
+            click_through: false,
         };
         let mut made = None;
         let window = Window::create(options, |window| {

@@ -5,18 +5,18 @@ use std::process::ExitCode;
 use platform::taskbar;
 use store::{Journal, Loaded, Log, TaskbarState};
 
-use crate::product;
+use crate::{minimizing, product};
 
 /// Keeps the taskbar hidden while the dock owns it.
 #[derive(Debug)]
 pub(crate) struct TaskbarOwner {
-    journal: Journal,
+    journal: Journal<TaskbarState>,
     /// The user's state is in the journal: changing the taskbar is safe from here on.
     recorded: bool,
 }
 
 impl TaskbarOwner {
-    pub(crate) fn new(journal: Journal) -> Self {
+    pub(crate) fn new(journal: Journal<TaskbarState>) -> Self {
         Self {
             journal,
             recorded: false,
@@ -40,7 +40,7 @@ impl TaskbarOwner {
             };
             match self
                 .journal
-                .record_if_absent(TaskbarState { auto_hide: current })
+                .record_if_absent(&TaskbarState { auto_hide: current })
             {
                 Ok(wrote) => {
                     self.recorded = true;
@@ -73,7 +73,7 @@ impl TaskbarOwner {
 /// Puts the taskbar back from `journal` and removes it. Without a journal the taskbar windows
 /// are shown anyway, which is harmless and fixes a taskbar a killed dock left hidden. Returns
 /// whether the taskbar is back.
-pub(crate) fn restore(journal: &Journal, log: &Log) -> bool {
+pub(crate) fn restore(journal: &Journal<TaskbarState>, log: &Log) -> bool {
     let state = match journal.load() {
         Ok(Loaded::Present(state)) => Some(state),
         Ok(Loaded::Missing) => None,
@@ -117,6 +117,9 @@ pub(crate) fn run_restore() -> ExitCode {
         platform::taskbar::set_visible(true);
         return ExitCode::FAILURE;
     };
+    platform::flyout::give_back();
+    platform::opening::give_back();
+    minimizing::restore(&data.animation_journal(), &log);
     if restore(&data.journal(), &log) {
         ExitCode::SUCCESS
     } else {

@@ -30,6 +30,16 @@ lists give way. An entry with the label of a row of the dock is left out.
 An app's menu says nothing about the dock. "Exit Litebrisk Dock" is in the menu of the launchpad's
 icon, of the bar beside the icons and of the corner by the clock.
 
+### Windows' own places
+
+The menu under the launchpad's icon has what a right click on the Start button gives: Run, Terminal,
+Task Manager, Settings, Control Panel, Device Manager, Disk Management and a few more. The menu of
+File Explorer has the user's folders and the drives in the PC or plugged into it; network drives are
+left out, since they can keep the menu waiting. The list is fixed in the code (`dock::menu`). Each
+entry is a shell name, an `ms-settings:` address or a file in the folder `GetSystemDirectoryW` gives,
+opened with `ShellExecuteExW` like a pinned item, never a command line. Windows asks before it opens
+the Terminal as administrator.
+
 ## Rejected
 
 - `IApplicationDocumentLists`: see ADR 0017. It never gives the tasks.

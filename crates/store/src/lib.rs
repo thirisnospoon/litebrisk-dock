@@ -12,7 +12,7 @@ pub mod settings;
 
 use std::path::{Path, PathBuf};
 
-pub use journal::{Journal, TaskbarState};
+pub use journal::{AnimationState, Journal, TaskbarState};
 pub use log::{Level, Log};
 pub use settings::{Look, MonitorSettings, Pin, Place, Settings};
 
@@ -102,8 +102,13 @@ impl DataDir {
     }
 
     #[must_use]
-    pub fn journal(&self) -> Journal {
-        Journal::new(self.root.join(journal::FILE))
+    pub fn journal(&self) -> Journal<TaskbarState> {
+        Journal::new(&self.root, journal::FILE)
+    }
+
+    #[must_use]
+    pub fn animation_journal(&self) -> Journal<AnimationState> {
+        Journal::new(&self.root, journal::ANIMATION_FILE)
     }
 
     #[must_use]

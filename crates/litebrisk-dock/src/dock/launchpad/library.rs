@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
 use domain::launchpad::{Entry, Folder, Order, Place, rank};
+use platform::account::Account;
 use platform::shell::{Pixels, Program};
 use store::cache::{Cache, CachedIcon, CachedProgram};
 
@@ -29,6 +30,7 @@ pub(super) struct Library {
     /// Their places in `programs`, by id in lower case.
     places: HashMap<String, usize>,
     pub(super) backdrop: Option<Pixels>,
+    pub(super) account: Option<Account>,
     /// The icons known while the launchpad is open; between openings those of the first page,
     /// so the next one begins with them, while the rest wait in the cache on disk.
     pub(super) icons: HashMap<Key, Known>,
