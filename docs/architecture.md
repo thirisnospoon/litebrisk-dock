@@ -6,6 +6,8 @@
 litebrisk-dock.exe                 supervisor: single-instance lock, job object, restarts
   └─ litebrisk-dock.exe --dock     the dock: window, scene, taskbar control
        └─ litebrisk-dock.exe --icons   loads the launchpad's icons, then ends
+       └─ litebrisk-dock.exe --look    shows the file selected in Explorer, then ends (ADR 0030)
+       └─ litebrisk-dock.exe --wallpaper  draws the wallpapers of the next hour, then ends (ADR 0033)
   └─ litebrisk-dock.exe --dock --beside   after an update, for a moment: the dock taking over
 ```
 
@@ -91,7 +93,24 @@ works out repeating events, `weather` reads Open-Meteo's answers. ADR 0021 has t
 `dock::genie` moves a minimized window into its icon as a live picture from the compositor, on a
 window that covers the screen and takes no input and exists only meanwhile. `domain::genie` has
 both motions. Windows' own animation is off meanwhile and is given back as the taskbar is. ADR 0022 has
-the rest.
+the rest. `platform::captions` turns it on while a title bar is used, for maximizing (ADR 0032).
+
+The same window shows how one window takes another's place, `dock::turning`; `domain::turning` has
+the motion (ADR 0027).
+
+## Quick look
+
+`dock::look` is the whole of `--look`. A window that never has the focus, and a thread that reads the
+file; `platform::pictures`, `platform::film` and `platform::explorer` talk to Windows' decoders and to
+Explorer. ADR 0030 has the rest.
+
+## Living wallpaper
+
+`scenery` has the landscapes: their shapes, where the sun and the moon stand, the weather by chance and
+the shaders. `dock::wallpaper::keeper` is a thread that has the right picture on the desktop;
+`dock::wallpaper::draw` is the whole of `--wallpaper`, which draws on the graphics card through
+`platform::compute`. The user's own wallpaper is in a journal and is given back as the taskbar is. ADR
+0033 has the rest.
 
 ## Menus of other programs
 
@@ -104,6 +123,12 @@ only while a menu is open. ADR 0024 has the rest.
 `platform::bluetooth` hears of connections from the adapter's driver. `dock::arrivals` looks the device
 up on a thread that ends with the answer and shows the card; `domain::devices` reads classes and the
 charge AirPods send, `domain::arrival` has the card's motion. ADR 0025 has the rest.
+
+## Notifications
+
+`platform::banners` hides Windows' banner and hears of it, `platform::notices` reads what it says, on a
+thread that ends with the answer. `dock::banners` shows the card, and `dock::day` has the list. ADR 0031
+has the rest.
 
 ## Monitors and settings
 
@@ -129,8 +154,9 @@ passes on what the user changes on any of them. ADR 0018 has the rest.
 | `store` | the data folder, settings, the launchpad's order, the journals of what to restore, the log | `domain` |
 | `calendar` | iCalendar files, time zones and repeating events; no I/O (ADR 0021) | nothing |
 | `weather` | the questions to Open-Meteo and its answers; no I/O (ADR 0021) | nothing |
+| `scenery` | the landscapes of the wallpaper, the sky over a place and the shaders; no I/O (ADR 0033) | nothing |
 | `update` | newer versions: the check, the signature, the download, going back (ADR 0014) | `platform`, `product` |
-| `litebrisk-dock` | the executable: supervisor, dock wiring | `calendar`, `domain`, `platform`, `product`, `store`, `update`, `weather` |
+| `litebrisk-dock` | the executable: supervisor, dock wiring | `calendar`, `domain`, `platform`, `product`, `scenery`, `store`, `update`, `weather` |
 | `product` | the product's names, shared by the app and its setup | nothing |
 | `setup` | the installer and uninstaller (ADR 0008) | `platform`, `product` |
 | `xtask` | `cargo xtask budget`, `dist`, `layers`, `notices`, `update-key` | `platform`, `product`, `setup`, `update` |

@@ -93,6 +93,36 @@ impl MinimizeAnimation {
     pub const ALL: [Self; 3] = [Self::Shrink, Self::Genie, Self::Off];
 }
 
+/// What the living wallpaper shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Landscape {
+    #[default]
+    Mountains,
+    Volcano,
+    Coast,
+    Canyon,
+    Forest,
+    Pillars,
+    Fjord,
+    Glacier,
+    Basalt,
+}
+
+impl Landscape {
+    pub const ALL: [Self; 9] = [
+        Self::Mountains,
+        Self::Volcano,
+        Self::Coast,
+        Self::Canyon,
+        Self::Forest,
+        Self::Pillars,
+        Self::Fjord,
+        Self::Glacier,
+        Self::Basalt,
+    ];
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -128,10 +158,25 @@ pub struct Settings {
     pub volume_panel: bool,
     /// How windows go into their icons as they are minimized.
     pub minimize_animation: MinimizeAnimation,
+    /// Whether a window that comes to the front does so softly.
+    pub switch_animation: bool,
+    /// Whether new notifications show as cards of the dock's.
+    pub notice_cards: bool,
+    /// Whether Space shows the file selected in Explorer.
+    pub quick_look: bool,
+    /// Whether the area next to the clock shows how busy the PC is.
+    pub load_icon: bool,
+    /// Whether windows go back to where they were when a monitor is connected again.
+    pub window_places: bool,
     /// Whether the menus Windows draws for other programs get round corners and open softly.
     pub soft_menus: bool,
     /// Whether a card shows each Bluetooth device that connects.
     pub bluetooth_card: bool,
+    /// Whether the wallpaper is a landscape in the light of the hour.
+    pub living_wallpaper: bool,
+    pub landscape: Landscape,
+    /// Whether the weather in it is that of the town in `weather`, asked for once an hour.
+    pub landscape_weather: bool,
     /// Whether the dock looks for a newer version once a day.
     pub check_updates: bool,
     /// Whether it installs one by itself while nobody uses the PC.
@@ -193,8 +238,16 @@ impl Default for Settings {
             layout_panel: false,
             volume_panel: false,
             minimize_animation: MinimizeAnimation::Shrink,
+            switch_animation: true,
+            notice_cards: false,
+            quick_look: false,
+            load_icon: false,
+            window_places: false,
             soft_menus: false,
             bluetooth_card: false,
+            living_wallpaper: false,
+            landscape: Landscape::Mountains,
+            landscape_weather: false,
             check_updates: false,
             idle_updates: false,
             weather: None,
@@ -396,8 +449,16 @@ mod tests {
             layout_panel: true,
             volume_panel: true,
             minimize_animation: MinimizeAnimation::Genie,
+            switch_animation: false,
+            notice_cards: true,
+            quick_look: true,
+            load_icon: true,
+            window_places: true,
             soft_menus: true,
             bluetooth_card: true,
+            living_wallpaper: true,
+            landscape: Landscape::Coast,
+            landscape_weather: true,
             check_updates: true,
             idle_updates: true,
             weather: Some(Town {

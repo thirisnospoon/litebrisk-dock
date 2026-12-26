@@ -14,6 +14,14 @@ This page lists what works today.
 - A minimized window shrinks into its icon, and comes out of it on a click. "Minimize animation" in
   Dock settings also has Genie, which pours it in along a curve, and Off. A program started from the
   dock or the launchpad grows out of its icon the same way.
+- The window you choose in the dock or with the dock's Alt+Tab fades in over the others. Dock settings
+  has a switch for it.
+- Space on a file selected in File Explorer or on the desktop shows it: pictures, PDF, films, sounds
+  and text, and for other files the name and size. The arrows go on to the next file, the wheel turns
+  pages and scrolls text, Space or Esc closes it. Turn it on in Dock settings.
+- Turn the wheel over an app's icon to change the volume of that app alone.
+- When a monitor is connected again, windows go back to where they were on it, once turned on in Dock
+  settings.
 - The right-click menus of the desktop, File Explorer and many programs with round corners and a soft
   opening, once turned on in Dock settings.
 - A card in the middle of the screen when a Bluetooth device connects, with its name and charge, once
@@ -34,7 +42,9 @@ This page lists what works today.
   Installed apps, Device Manager, Disk Management, Event Viewer, About this PC and Exit Litebrisk
   Dock.
 - Middle click on an app opens another window of it.
-- Drop files on an app to open them with it.
+- Drop files on an app to open them with it. Or rest there while you drag: its window comes forward,
+  or the app starts, and you drop where you want in it. With several windows, rest on the picture
+  of one.
 - Badges and progress that programs put on their taskbar button show on their icon.
 - Every monitor has a dock with the same apps. The notification area is on the main one. Dock
   settings has a switch for it.
@@ -75,11 +85,24 @@ This page lists what works today.
   battery to switch the power mode, set the brightness of the PC's own screen or keep the PC awake, and the sliders for Windows' quick settings. As on the taskbar, tray icons start hidden under the arrow; drag one next to
   the clock to keep it shown, or back under the arrow to hide it. Windows keeps every icon
   as well, so nothing is lost when the dock exits.
+- Two bars for the processors and the memory next to the clock, once turned on in Dock settings. Point
+  at them for numbers and the network; click for the programs that use most.
 - The clock opens a calendar: the month, and the events of a day from the calendars you add. Any
   calendar with an iCal address will do: Google, Outlook, iCloud and most others. The dock reads
   them and never changes them, and keeps the addresses in Windows Credential Manager. Choose a town
-  there to see its weather, from Open-Meteo.com. Both are asked only while the calendar is open.
-  Windows' notifications are one click further, or Win+N.
+  there to see its weather, from Open-Meteo.com. Both are asked only while the calendar is open; the
+  living wallpaper asks for the weather about once an hour when it shows it.
+  "Notifications" below shows them by program: click one to open its program, the cross to clear it.
+  Win+N still opens Windows' panel.
+- New notifications as cards in the dock's style, once turned on in Dock settings. A click does what it
+  does on Windows' own, which shows as you point at the card. Notifications with buttons or pictures
+  keep Windows' look.
+- A living wallpaper, once turned on in Dock settings: mountains, a volcano, a coast, a canyon, a forest,
+  pillars of rock in the mist, a fjord, a glacier or a basalt beach. The sun, the moon and the stars
+  stand as they do over you, and the weather can be that of the town set in the calendar. The PC draws
+  the pictures for the next hour in one go, about ten minutes apart and closer at dawn and dusk. It
+  waits while the PC is busy, saves its battery or shows something on the full screen. Your own
+  wallpaper comes back when you turn it off or exit the dock.
 - Updates, once "Check for updates" is turned on in Dock settings: a sign next to the clock
   when a newer version is out. Click it to install it; the new dock takes the place of the old
   one without the taskbar coming back in between. "Install updates when idle" does it by itself

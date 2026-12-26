@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "xtask"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-only"
@@ -15,6 +15,7 @@ calendar = { path = "crates/calendar" }
 domain = { path = "crates/domain" }
 platform = { path = "crates/platform" }
 product = { path = "crates/product" }
+scenery = { path = "crates/scenery" }
 setup = { path = "crates/setup" }
 store = { path = "crates/store" }
 update = { path = "crates/update" }

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use calendar::{Calendar, Civil, Date, Here, Occurrence};
 use platform::clock;
 use platform::http::{self, HttpError, Request};
+use platform::notices::{self, Notice};
 use platform::secrets::{self, Secret};
 use platform::window::Waker;
 use store::settings::Town;
@@ -45,6 +46,10 @@ pub(super) enum Job {
     Remove(String),
     Find(String),
     Town(Option<Town>),
+    /// Reads the notifications.
+    Notices,
+    /// Takes these out of the list.
+    Dismiss(Vec<u32>),
     Fetched(Fetched),
 }
 
@@ -66,6 +71,8 @@ pub(super) enum Done {
     /// The name of the calendar added, or what is wrong with it.
     Added(Result<String, String>),
     Found(Result<Vec<Place>, String>),
+    /// `None` when Windows does not let them be read.
+    Notices(Option<Vec<Notice>>),
     /// For the log. Never an address.
     Problem(String),
 }
@@ -185,6 +192,14 @@ impl Agenda {
                     self.set_town(town);
                     self.refresh();
                 }
+                Job::Notices => self.tell_notices(),
+                Job::Dismiss(ids) => {
+                    // One that is gone already is no problem.
+                    for id in ids {
+                        let _ = notices::dismiss(id);
+                    }
+                    self.tell_notices();
+                }
                 Job::Fetched(fetched) => self.received(fetched),
             }
         }
@@ -196,6 +211,14 @@ impl Agenda {
             let _ = listener.done.send(done);
             listener.waker.wake();
         }
+    }
+
+    fn tell_notices(&self) {
+        let notices = notices::all().unwrap_or_else(|error| {
+            self.tell(Done::Problem(error.to_string()));
+            None
+        });
+        self.tell(Done::Notices(notices));
     }
 
     fn tell_calendars(&self) {
@@ -362,7 +385,7 @@ impl Agenda {
     /// The address in a text the user copied.
     fn address(&self, text: &str) -> Result<String, String> {
         let address = as_https(text)
-            .ok_or("What is copied is not the address of a calendar. It begins with https://")?;
+            .ok_or("What is copied is not a calendar's address. Copy the one that begins with https:// first")?;
         if self.feeds.iter().any(|feed| feed.secret.value == address) {
             return Err("This calendar is here already".into());
         }
@@ -459,34 +482,51 @@ pub(super) fn today() -> Date {
     Date::new(year, month, day).unwrap_or(Civil::from_utc(0).date)
 }
 
-fn run(fetch: Fetch, closed: &AtomicBool) -> Fetched {
-    let get = |url: &str, accept: &str, max_bytes: u64| {
-        if closed.load(Ordering::Relaxed) {
-            return Err(Failure::Cancelled);
-        }
-        let wanted = Request {
-            url,
-            agent: product::NAME,
-            accept,
-            max_bytes,
-            timeout: TIMEOUT,
-        };
-        http::get(&wanted, closed, |_| ()).map_err(|error| match error {
-            HttpError::Cancelled => Failure::Cancelled,
-            HttpError::Io(_) => Failure::Said("no connection".into()),
-            HttpError::Status(403 | 404 | 410) => {
-                Failure::Said("the address no longer works".into())
-            }
-            other => Failure::Said(other.to_string()),
-        })
+fn get(url: &str, accept: &str, max_bytes: u64, closed: &AtomicBool) -> Result<Vec<u8>, Failure> {
+    if closed.load(Ordering::Relaxed) {
+        return Err(Failure::Cancelled);
+    }
+    let wanted = Request {
+        url,
+        agent: product::NAME,
+        accept,
+        max_bytes,
+        timeout: TIMEOUT,
     };
+    http::get(&wanted, closed, |_| ()).map_err(|error| match error {
+        HttpError::Cancelled => Failure::Cancelled,
+        HttpError::Io(_) => Failure::Said("no connection".into()),
+        HttpError::Status(403 | 404 | 410) => Failure::Said("the address no longer works".into()),
+        other => Failure::Said(other.to_string()),
+    })
+}
+
+fn not_understood() -> Failure {
+    Failure::Said("the answer was not understood".into())
+}
+
+/// Asks for the weather of `town` and waits for the answer.
+fn fetch_forecast(town: &Town, fahrenheit: bool, closed: &AtomicBool) -> Result<Forecast, Failure> {
+    let url = weather::forecast_url(town.latitude, town.longitude, fahrenheit);
+    let answer = get(&url, "application/json", MOST_ANSWER, closed)?;
+    weather::forecast(&answer).ok_or_else(not_understood)
+}
+
+/// The weather of `town` for others than the calendar, or why there is none.
+pub(in crate::dock) fn ask_forecast(town: &Town, fahrenheit: bool) -> Result<Forecast, String> {
+    fetch_forecast(town, fahrenheit, &AtomicBool::new(false)).map_err(|failure| match failure {
+        Failure::Said(why) => why,
+        Failure::Cancelled => "cancelled".into(),
+    })
+}
+
+fn run(fetch: Fetch, closed: &AtomicBool) -> Fetched {
     let read = |address: &str| {
-        let bytes = get(address, "text/calendar, */*", MOST_CALENDAR)?;
+        let bytes = get(address, "text/calendar, */*", MOST_CALENDAR, closed)?;
         let since = today().plus(-KEPT_DAYS);
         calendar::parse(&String::from_utf8_lossy(&bytes), since)
             .ok_or_else(|| Failure::Said("no calendar at this address".into()))
     };
-    let not_understood = || Failure::Said("the answer was not understood".into());
     match fetch {
         Fetch::Calendar { id, address } => {
             let result = read(&address);
@@ -497,16 +537,13 @@ fn run(fetch: Fetch, closed: &AtomicBool) -> Fetched {
             Fetched::New(address, result)
         }
         Fetch::Forecast(town) => {
-            let url =
-                weather::forecast_url(town.latitude, town.longitude, clock::region().fahrenheit);
-            let result = get(&url, "application/json", MOST_ANSWER)
-                .and_then(|answer| weather::forecast(&answer).ok_or_else(not_understood));
+            let result = fetch_forecast(&town, clock::region().fahrenheit, closed);
             Fetched::Forecast(town, result)
         }
         Fetch::Find(name) => {
             let url = weather::search_url(&name, &clock::region().language);
             Fetched::Find(
-                get(&url, "application/json", MOST_ANSWER)
+                get(&url, "application/json", MOST_ANSWER, closed)
                     .and_then(|answer| weather::places(&answer).ok_or_else(not_understood)),
             )
         }

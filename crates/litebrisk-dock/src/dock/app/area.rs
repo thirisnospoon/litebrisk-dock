@@ -9,6 +9,7 @@ use domain::tap::Tap;
 use platform::apps;
 use platform::compose::RectF;
 use platform::input::{self, KeyUse, KeyWatch, KeyboardLayout};
+use platform::pictures;
 use platform::shell::Pixels;
 use platform::text::{Font, Fonts, Text};
 use platform::tray::{self, IconImage, IconKey, Press, TrayHost, TrayIcon};
@@ -16,6 +17,8 @@ use platform::window::{Button, Event, WindowRef};
 use platform::{PointPx, RectPx};
 
 use super::Dock;
+use super::drops::APPS_FOLDER;
+use super::load::Loads;
 use super::status::Status;
 use crate::dock::day::{Click, Wish};
 use crate::dock::flyout::PanelWatch;
@@ -27,6 +30,7 @@ use crate::dock::scene::{
 };
 use crate::dock::status::Sign;
 use crate::dock::unfold::Unfold;
+use crate::dock::wallpaper;
 use crate::dock::worker::Job;
 use crate::dock::{status, style};
 
@@ -92,6 +96,7 @@ pub(super) struct Notifications {
     pub(super) update_sign: bool,
     /// The battery, the sound and the network as last read.
     pub(super) status: Status,
+    pub(super) load: Loads,
     /// The widths of the texts, in DIPs.
     widths: Widths,
     /// The keyboard layout of the window in front, as last read.
@@ -108,6 +113,8 @@ pub(super) struct Notifications {
     pub(super) view: View,
     /// Which of the settings show.
     pub(super) page: Page,
+    /// The small pictures of the landscapes in one row, read when they first show.
+    landscapes: Option<Pixels>,
     pub(super) switches: Switches,
     /// A setting's slider being dragged.
     pub(super) slider: Option<SliderDrag>,
@@ -206,6 +213,7 @@ impl Notifications {
             clock: platform::clock::now(),
             update_sign: false,
             status: Status::default(),
+            load: Loads::default(),
             widths: Widths::default(),
             language: input::current(),
             layouts: Vec::new(),
@@ -216,6 +224,7 @@ impl Notifications {
             grid: Grid::new(0),
             view: View::Icons,
             page: Page::default(),
+            landscapes: None,
             switches: Switches::default(),
             slider: None,
             hover: None,
@@ -441,6 +450,7 @@ impl Notifications {
             battery: t.battery.as_ref().map_or(0.0, |battery| {
                 battery.percent_width / scale + style::BATTERY.0 + style::BATTERY_CAP.0
             }),
+            load: self.load.shown,
             update: self.update_sign,
             clock: t.time.width.max(t.date.width) / scale,
         });
@@ -460,7 +470,7 @@ impl Notifications {
         if self.texts.is_some() {
             // Always room for the taller view, so the window does not change size, and the
             // dock in it does not jump, when a view or a short menu opens.
-            let room = self.popup().1.max(Page::most_height());
+            let room = self.popup().1.max(self.page.most_height());
             (width, room + style::OVERFLOW_GAP)
         } else {
             (0.0, 0.0)
@@ -649,12 +659,24 @@ impl Dock {
                 )
             })
             .collect();
-        let refused = self.autostart_refused();
+        let labels: Vec<(Control, std::borrow::Cow<'static, str>)> = Control::ALL
+            .into_iter()
+            .filter_map(|control| Some((control, self.option_label(control)?)))
+            .collect();
+        if self.notifications.landscapes.is_none()
+            && self.notifications.page.span(Control::Landscape).is_some()
+        {
+            self.notifications.landscapes = pictures::read_bytes(wallpaper::LANDSCAPES)
+                .inspect_err(|error| self.log.warn(format_args!("{error}")))
+                .ok();
+        }
         let area = &mut self.notifications;
         for (control, &(value, _, _)) in Control::ALL.into_iter().zip(&settings) {
             let shows =
                 area.open && area.view == View::Settings && area.page.span(control).is_some();
-            area.switches.aim(control, value as f32, shows);
+            // Between lines of pictures there is no way for the ring to go.
+            let moves = shows && control != Control::Landscape;
+            area.switches.aim(control, value as f32, moves);
         }
         let area = &self.notifications;
         let (Some(scene), Some(texts)) = (&mut self.scene, &area.texts) else {
@@ -682,6 +704,7 @@ impl Dock {
             sound: &texts.sound,
             quick_settings: &texts.quick_settings,
             update: &texts.update,
+            load: area.load.bars(),
             battery: texts.battery.as_ref(),
             language: texts.language.as_ref(),
             time: &texts.time,
@@ -704,20 +727,19 @@ impl Dock {
                 names.filter_map(|name| area.text(name, scale)).collect()
             })
             .collect();
-        let refused = refused
-            .then(|| area.text(options::AUTOSTART_REFUSED, scale))
-            .flatten();
+        let labels: Vec<(Control, Text)> = labels
+            .into_iter()
+            .filter_map(|(control, label)| Some((control, area.text(&label, scale)?)))
+            .collect();
         let rows: Vec<OptionLook<'_>> = texts
             .labels
             .iter()
             .zip(values.iter().zip(&choices).zip(&settings))
             .filter_map(
-                |((control, label), ((text, choices), &(_, enabled, fraction)))| {
+                |((control, label), ((text, choices), &(value, enabled, fraction)))| {
                     let control = *control;
-                    let label = match &refused {
-                        Some(refused) if control == Control::Autostart => refused,
-                        _ => label,
-                    };
+                    let other = labels.iter().find(|(one, _)| *one == control);
+                    let label = other.map_or(label, |(_, other)| other);
                     let state = match (control, control.steps(), text) {
                         (Control::Back, ..) => return None,
                         (Control::Group(group), ..) => {
@@ -728,6 +750,12 @@ impl Dock {
                             })
                         }
                         (_, Some(_), text) => OptionState::Slider(fraction, text.as_ref()?),
+                        (Control::Landscape, ..) => OptionState::Pictures {
+                            strip: area.landscapes.as_ref()?,
+                            name: choices.get(value as usize)?,
+                            chosen: value as usize,
+                            pictures: area.page.pictures(),
+                        },
                         _ if !choices.is_empty() => {
                             OptionState::Choice(choices, area.switches.value(control))
                         }
@@ -1274,6 +1302,15 @@ impl Dock {
             (Hit::Option(Control::RecycleBin), Button::Left, true) => {
                 return self.toggle_bin(window);
             }
+            (Hit::Option(Control::NoticeCards), Button::Left, true) => {
+                return self.toggle_notice_cards();
+            }
+            (Hit::Option(Control::QuickLook), Button::Left, true) => {
+                return self.toggle_quick_look(window);
+            }
+            (Hit::Option(Control::LoadIcon), Button::Left, true) => {
+                return self.toggle_load_icon(window);
+            }
             (Hit::Option(Control::BatteryPercent), Button::Left, true) => {
                 return self.toggle_battery_percent(window);
             }
@@ -1292,6 +1329,12 @@ impl Dock {
             (Hit::Option(Control::VolumePanel), Button::Left, true) => {
                 return self.toggle_volume_panel(window);
             }
+            (Hit::Option(Control::SwitchAnimation), Button::Left, true) => {
+                return self.toggle_switch_animation();
+            }
+            (Hit::Option(Control::WindowPlaces), Button::Left, true) => {
+                return self.toggle_window_places(window);
+            }
             (Hit::Option(Control::SoftMenus), Button::Left, true) => {
                 return self.toggle_soft_menus(window);
             }
@@ -1305,6 +1348,16 @@ impl Dock {
             (Hit::Option(Control::Minimize), Button::Left, true) => {
                 let choice = Control::Minimize.choice_at(self.along_options(point));
                 return self.choose_minimize(window, choice);
+            }
+            (Hit::Option(Control::LivingWallpaper), Button::Left, true) => {
+                return self.toggle_wallpaper(window);
+            }
+            (Hit::Option(Control::Landscape), Button::Left, true) => {
+                let choice = self.landscape_at(point);
+                return self.choose_landscape(window, choice);
+            }
+            (Hit::Option(Control::LandscapeWeather), Button::Left, true) => {
+                return self.toggle_landscape_weather(window);
             }
             (Hit::Corner, Button::Left, true) => return self.shown_desktop.toggle(),
             (Hit::Corner, Button::Right, true) => return self.area_menu(window, point),
@@ -1356,6 +1409,7 @@ impl Dock {
             (Part::Language, Button::Right) => self.language_menu(window, hit),
             (Part::Update, _) => self.update_menu(window),
             (Part::Battery, _) => self.ask_power_mode(),
+            (Part::Load, _) => self.ask_busy(),
             (Part::Network, Button::Right) => self.network_menu(window),
             (Part::Sound, _) => self.ask_mixer(),
             (_, Button::Right) => {
@@ -1438,6 +1492,10 @@ impl Dock {
     pub(crate) fn grant(&mut self, window: WindowRef, wish: Wish) {
         match wish {
             Wish::Notifications => self.open_panel(window, Part::Clock, NOTIFICATIONS),
+            Wish::Program(id) => self.submit(Job::Launch {
+                name: format!("{APPS_FOLDER}{id}"),
+                elevated: false,
+            }),
             Wish::Page(address) => self.submit(Job::Launch {
                 name: address.to_owned(),
                 elevated: false,
@@ -1445,6 +1503,7 @@ impl Dock {
             Wish::Town(town) => {
                 self.settings.weather = town;
                 self.save_settings();
+                self.keep_wallpaper(window, false);
             }
         }
     }
@@ -1638,6 +1697,7 @@ impl Dock {
     /// Answers a key used in any program: it may have changed the layout, and a Windows key
     /// pressed alone opens or closes the launchpad (ADR 0010).
     pub(super) fn key_used(&mut self, window: WindowRef, key: KeyUse) {
+        self.look_key(key);
         // Under a game nobody sees the layout; it is read when the dock is back.
         if self.notifications.layouts.len() > 1 && !self.covered {
             self.check_language_soon(window);
@@ -1654,7 +1714,9 @@ impl Dock {
                     input::send_no_key();
                 }
             }
-            KeyUse::OtherDown | KeyUse::OtherUp => tap.other_used(),
+            KeyUse::SpaceDown | KeyUse::TypingDown | KeyUse::OtherDown | KeyUse::OtherUp => {
+                tap.other_used()
+            }
             KeyUse::WindowsUp => {
                 // Let go before the other key of a shortcut whose press was not heard.
                 if tap.up() && !input::other_held() && !self.is_carrying() {
@@ -1682,7 +1744,7 @@ impl Dock {
         if self.is_side() {
             return;
         }
-        let wanted = self.has_layouts() || self.settings.windows_key;
+        let wanted = self.has_layouts() || self.settings.windows_key || self.settings.quick_look;
         if !wanted || self.taken_keys.is_some() {
             self.notifications.keys = None;
         } else if self.notifications.keys.is_none() {

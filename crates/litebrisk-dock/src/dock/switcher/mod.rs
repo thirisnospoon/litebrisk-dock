@@ -8,8 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use domain::switching::Command;
-use platform::apps::{self, WindowId};
-use platform::input;
+use platform::apps::WindowId;
 use platform::monitor::Monitor;
 use platform::shell::Pixels;
 use platform::taken_keys;
@@ -44,6 +43,8 @@ struct Pending {
 
 pub(super) struct Switcher {
     pending: Option<Pending>,
+    /// Chosen before the pictures showed.
+    chosen: Option<WindowId>,
     window: Option<Window<View>>,
     log: Rc<Log>,
 }
@@ -52,6 +53,7 @@ impl Switcher {
     pub(super) fn new(log: Rc<Log>) -> Self {
         Self {
             pending: None,
+            chosen: None,
             window: None,
             log,
         }
@@ -98,11 +100,16 @@ impl Switcher {
             // Nothing is shown yet that these could be about.
             Command::Up | Command::Down | Command::Close => {}
             Command::Choose => {
-                turn_to(pending.opening.windows[pending.selected].id);
+                self.chosen = Some(pending.opening.windows[pending.selected].id);
                 self.pending = None;
             }
             Command::Cancel => self.pending = None,
         }
+    }
+
+    /// The window to turn to after a press too short for the pictures.
+    pub(super) fn take_chosen(&mut self) -> Option<WindowId> {
+        self.chosen.take()
     }
 
     /// The time before the pictures show is over.
@@ -158,11 +165,4 @@ impl Switcher {
         }
         (drew, clicked)
     }
-}
-
-/// Brings `window` to the front.
-fn turn_to(window: WindowId) {
-    // Having sent input, this process may set the window in front.
-    input::send_no_key();
-    apps::activate(window);
 }

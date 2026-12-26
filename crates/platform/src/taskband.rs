@@ -2,7 +2,8 @@
 //!
 //! `ITaskbarList3` sends them to a window that the first `Shell_TrayWnd` names in a property.
 //! The tray host's window names this one, which notes both and passes everything on to
-//! Explorer.
+//! Explorer. While the dock runs Explorer's window names it as well: that one is first now and
+//! then, and a badge taken off at such a moment would stay on the dock.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,12 +16,12 @@ use windows::Win32::UI::Shell::{SHAllocShared, SHFreeShared, SHLockShared, SHUnl
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetPropW,
     GetWindowLongPtrW, GetWindowThreadProcessId, HWND_MESSAGE, IsWindow, RegisterClassExW,
-    SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetPropW, SetWindowLongPtrW, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_NCCREATE, WM_NCDESTROY, WM_USER, WNDCLASSEXW,
+    RemovePropW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetPropW, SetWindowLongPtrW,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_NCCREATE, WM_NCDESTROY, WM_USER, WNDCLASSEXW,
 };
 use windows::core::{PCWSTR, w};
 
-use crate::apps::WindowId;
+use crate::apps::{WindowId, is_own};
 use crate::error::Context;
 use crate::tray::{FORWARD_TIMEOUT, IconImage, is_shared_block};
 use crate::window::Waker;
@@ -28,6 +29,8 @@ use crate::{Result, taskbar};
 
 /// The property of a `Shell_TrayWnd` with the window for these messages.
 const PROPERTY: PCWSTR = w!("TaskbandHWND");
+/// The property of Explorer's with the window it named itself, for as long as it names ours.
+const BEFORE: PCWSTR = w!("LitebriskDockTaskband");
 /// Far past any real number of windows with a badge or progress.
 const MAX_WINDOWS: usize = 256;
 
@@ -36,6 +39,8 @@ const MAX_WINDOWS: usize = 256;
 const SET_PROGRESS_VALUE: u32 = WM_USER + 64;
 const SET_PROGRESS_STATE: u32 = WM_USER + 65;
 const SET_BADGE: u32 = WM_USER + 79;
+/// Follows each of those, with a block or, without a text, 0.
+const SET_BADGE_TEXT: u32 = WM_USER + 85;
 /// Those whose `lparam` may be a block of memory made for the process of the receiver, which
 /// frees it: the buttons and pictures under a thumbnail, its label and part, the badge's text.
 const WITH_BLOCK: [u32; 6] = [
@@ -44,8 +49,10 @@ const WITH_BLOCK: [u32; 6] = [
     WM_USER + 78,
     WM_USER + 80,
     WM_USER + 81,
-    WM_USER + 85,
+    SET_BADGE_TEXT,
 ];
+/// More digits are no number of messages.
+const MOST_DIGITS: usize = 6;
 /// The largest block passed on. The real ones hold a few buttons or a line of text.
 const MAX_BLOCK: usize = 64 * 1024;
 /// What the whole of a progress is sent as.
@@ -71,6 +78,8 @@ pub struct Progress {
 pub struct Marks {
     pub progress: Option<Progress>,
     pub badge: Option<Arc<IconImage>>,
+    /// The number the badge stands for, when its text begins with one, as "3 unread messages".
+    pub count: Option<u32>,
 }
 
 impl PartialEq for Marks {
@@ -80,7 +89,7 @@ impl PartialEq for Marks {
             (None, None) => true,
             _ => false,
         };
-        same_badge && self.progress == other.progress
+        same_badge && self.progress == other.progress && self.count == other.count
     }
 }
 
@@ -136,7 +145,7 @@ impl Shared {
     }
 
     /// Notes one message. Returns whether it changed what a button shows.
-    fn note(&self, message: u32, window: WindowId, lparam: LPARAM) -> bool {
+    fn note(&self, message: u32, window: WindowId, lparam: LPARAM, block: Option<&[u8]>) -> bool {
         let mut all = self.lock();
         if !all.contains_key(&window) && all.len() >= MAX_WINDOWS {
             all.retain(|window, _| is_window(window.hwnd()));
@@ -150,7 +159,15 @@ impl Shared {
             SET_PROGRESS_VALUE => marks.set_value(lparam.0 as usize),
             SET_PROGRESS_STATE => marks.set_state(lparam.0 as usize),
             // Icon handles have 32 significant bits.
-            SET_BADGE => marks.badge = IconImage::copy(lparam.0 as u32).map(Arc::new),
+            SET_BADGE => {
+                marks.badge = IconImage::copy(lparam.0 as u32).map(Arc::new);
+                if marks.badge.is_none() {
+                    marks.count = None;
+                }
+            }
+            SET_BADGE_TEXT => {
+                marks.count = block.filter(|_| marks.badge.is_some()).and_then(count_in);
+            }
             _ => return false,
         }
         let changed = marks != before;
@@ -219,9 +236,55 @@ impl Taskband {
 
 impl Drop for Taskband {
     fn drop(&mut self) {
+        give_back();
         // SAFETY: made by this thread, which is the only one that can own a `Taskband`.
         let _ = unsafe { DestroyWindow(self.0) };
     }
+}
+
+/// Has Explorer's taskbar name the window that `tray` names. Costs a few lookups when it does.
+pub(crate) fn lead(tray: HWND) {
+    let (Some(band), Some(explorer)) = (named(tray, PROPERTY), taskbar::primary()) else {
+        return;
+    };
+    let now = named(explorer, PROPERTY);
+    if now == Some(band) {
+        return;
+    }
+    // A dock that crashed left its own there, and what was named before that.
+    let Some(before) = named(explorer, BEFORE).or(now) else {
+        return;
+    };
+    // Kept first, so that it can be put back whatever happens next.
+    if name(explorer, BEFORE, before) {
+        name(explorer, PROPERTY, band);
+    }
+}
+
+/// Has Explorer's taskbar name its own window again, also for a process that did not live to do
+/// it.
+pub fn give_back() {
+    let Some(explorer) = taskbar::primary() else {
+        return;
+    };
+    if let Some(before) = named(explorer, BEFORE)
+        && name(explorer, PROPERTY, before)
+    {
+        // SAFETY: a constant name; the value is a handle and no memory to free.
+        let _ = unsafe { RemovePropW(explorer, BEFORE) };
+    }
+}
+
+/// The live window a property of `window` names.
+fn named(window: HWND, property: PCWSTR) -> Option<HWND> {
+    // SAFETY: a window handle and a constant name; null when there is no such property.
+    let named = HWND(unsafe { GetPropW(window, property) }.0);
+    is_window(named).then_some(named)
+}
+
+fn name(window: HWND, property: PCWSTR, named: HWND) -> bool {
+    // SAFETY: as above; the property goes with the window.
+    unsafe { SetPropW(window, property, Some(HANDLE(named.0))) }.is_ok()
 }
 
 unsafe extern "system" fn band_proc(
@@ -248,14 +311,18 @@ unsafe extern "system" fn band_proc(
         // SAFETY: null or the state above, which lives as long as the window.
         && let Some(state) = unsafe { pointer.as_ref() }
     {
+        let block = WITH_BLOCK
+            .contains(&message)
+            .then(|| take_block(lparam))
+            .flatten();
         if let Some(window) = WindowId::of(HWND(wparam.0 as *mut _))
             && is_window(window.hwnd())
-            && state.shared.note(message, window, lparam)
+            && state.shared.note(message, window, lparam, block.as_deref())
         {
             state.shared.changed.store(true, Ordering::Release);
             state.waker.wake();
         }
-        return forward(message, wparam, lparam);
+        return forward(message, wparam, lparam, block);
     }
     // SAFETY: forwarding the unchanged arguments.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
@@ -266,17 +333,28 @@ fn is_window(window: HWND) -> bool {
     unsafe { IsWindow(Some(window)) }.as_bool()
 }
 
-/// Sends a message on to the window of Explorer's taskbar and returns its answer.
-fn forward(message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let explorer = taskbar::primary().map(|tray| {
-        // SAFETY: a window handle and a constant name; null when there is no such property.
-        HWND(unsafe { GetPropW(tray, PROPERTY) }.0)
-    });
-    let explorer = explorer.filter(|window| !window.is_invalid());
-    let block = WITH_BLOCK
-        .contains(&message)
-        .then(|| take_block(lparam))
-        .flatten();
+/// The number at the beginning of a badge's text, which ends with a zero.
+fn count_in(block: &[u8]) -> Option<u32> {
+    let units = block.as_chunks::<2>().0.iter();
+    let units = units.map(|&unit| u16::from_le_bytes(unit));
+    let text: String = char::decode_utf16(units.take_while(|&unit| unit != 0))
+        .take(MOST_DIGITS + 1)
+        .map(|letter| letter.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
+    let word = text.split(char::is_whitespace).next()?;
+    if word.len() > MOST_DIGITS || !word.bytes().all(|letter| letter.is_ascii_digit()) {
+        return None;
+    }
+    word.parse().ok().filter(|&count| count > 0)
+}
+
+/// Sends a message on to the window of Explorer's taskbar and returns its answer. `block` is what
+/// came with it in a block.
+fn forward(message: u32, wparam: WPARAM, lparam: LPARAM, block: Option<Vec<u8>>) -> LRESULT {
+    let explorer = taskbar::primary()
+        .and_then(|tray| named(tray, BEFORE).or_else(|| named(tray, PROPERTY)))
+        // Never back here.
+        .filter(|&window| !is_own(window));
     let Some(explorer) = explorer else {
         return LRESULT(0);
     };
@@ -402,6 +480,40 @@ mod tests {
     }
 
     #[test]
+    fn a_badge_says_its_number_first() {
+        let block = |text: &str| {
+            let units = text.encode_utf16().chain([0, 0x37]);
+            units.flat_map(u16::to_le_bytes).collect::<Vec<u8>>()
+        };
+        assert_eq!(count_in(&block("1 unread notification")), Some(1));
+        assert_eq!(count_in(&block("12")), Some(12));
+        assert_eq!(
+            count_in(&block("7 \u{43D}\u{43E}\u{432}\u{44B}\u{445}")),
+            Some(7)
+        );
+        for text in ["", "0", "50% done", "Away", "1234567 new", "-1"] {
+            assert_eq!(count_in(&block(text)), None, "{text}");
+        }
+        assert_eq!(count_in(&[]), None);
+        assert_eq!(count_in(&[0xFF; 40]), None);
+    }
+
+    #[test]
+    fn a_badge_taken_off_takes_its_number_along() {
+        let shared = Shared::default();
+        let window = WindowId::of(HWND(9999 as *mut _)).unwrap();
+        shared.lock().insert(
+            window,
+            Marks {
+                count: Some(1),
+                ..Default::default()
+            },
+        );
+        assert!(shared.note(SET_BADGE, window, LPARAM(0), None));
+        assert!(shared.lock().is_empty());
+    }
+
+    #[test]
     fn only_so_many_windows_are_kept() {
         let shared = Shared::default();
         let window = |number: usize| WindowId::of(HWND(number as *mut _)).unwrap();
@@ -411,9 +523,9 @@ mod tests {
             all.insert(window(number * 2 + 1), Marks::default());
         }
         drop(all);
-        assert!(shared.note(SET_PROGRESS_STATE, window(9999), LPARAM(1)));
+        assert!(shared.note(SET_PROGRESS_STATE, window(9999), LPARAM(1), None));
         assert_eq!(shared.lock().len(), 1);
-        assert!(shared.note(SET_PROGRESS_STATE, window(9999), LPARAM(0)));
+        assert!(shared.note(SET_PROGRESS_STATE, window(9999), LPARAM(0), None));
         assert!(shared.lock().is_empty());
     }
 }

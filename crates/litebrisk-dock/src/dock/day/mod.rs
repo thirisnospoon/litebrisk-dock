@@ -2,6 +2,7 @@
 //! (ADR 0021). Its window exists only while it is open.
 
 mod agenda;
+mod notices;
 mod page;
 mod view;
 
@@ -17,6 +18,7 @@ use store::settings::Town;
 
 use crate::product;
 use agenda::Job;
+pub(super) use agenda::ask_forecast;
 use view::View;
 
 /// A press on the clock takes the focus from the panel, which closes, and is heard only then:
@@ -39,8 +41,10 @@ pub(crate) struct Click {
 /// What the dock does for the panel.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Wish {
-    /// Opens Windows' own panel.
+    /// Opens Windows' own list of notifications.
     Notifications,
+    /// Opens the program with this app user model id.
+    Program(String),
     /// Opens a page in the browser.
     Page(&'static str),
     /// Keeps the town for the weather.

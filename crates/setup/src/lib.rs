@@ -305,12 +305,15 @@ fn delete_file(path: PathBuf) -> Result<()> {
 }
 
 /// The files and folders the dock makes in its data folder.
-const DATA: [&str; 7] = [
+const DATA: [&str; 10] = [
     "settings.json",
     "launchpad.json",
     "launchpad.cache",
     "dock.cache",
     "taskbar.json",
+    "animation.json",
+    "wallpaper.json",
+    "wallpaper",
     "updates",
     "logs",
 ];

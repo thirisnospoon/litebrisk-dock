@@ -15,6 +15,7 @@ pub const DATA_VARIABLE: &str = "LITEBRISK_DOCK_DATA";
 pub const INSTANCE_LOCK: &str = NAME;
 /// Held by a setup while it replaces files.
 pub const SETUP_LOCK: &str = "Litebrisk Dock Setup";
+pub const LOOK_LOCK: &str = "Litebrisk Dock Quick Look";
 /// The task that starts the dock at sign-in.
 pub const AUTOSTART_TASK: &str = NAME;
 /// The argument that puts the taskbar back and exits.
@@ -39,6 +40,8 @@ pub const LEVEL_CLASS: &str = "LitebriskDockLevel";
 pub const DAY_CLASS: &str = "LitebriskDockDay";
 pub const GENIE_CLASS: &str = "LitebriskDockGenie";
 pub const ARRIVAL_CLASS: &str = "LitebriskDockArrival";
+pub const BANNER_CLASS: &str = "LitebriskDockNotice";
+pub const LOOK_CLASS: &str = "LitebriskDockLook";
 pub const MENUS_CLASS: &str = "LitebriskDockMenus";
 pub const SESSION_CLASS: &str = "LitebriskDockSession";
 pub const TITLE: &str = NAME;
@@ -46,6 +49,7 @@ pub const LAUNCHPAD_TITLE: &str = "Programs";
 pub const SWITCHER_TITLE: &str = "Open windows";
 pub const LAYOUTS_TITLE: &str = "Keyboard layouts";
 pub const DAY_TITLE: &str = "Calendar";
+pub const LOOK_TITLE: &str = "Quick look";
 /// How the names of the calendars' addresses in Credential Manager begin.
 pub const CALENDARS: &str = "Litebrisk Dock/calendar/";
 

@@ -1,4 +1,4 @@
-//! Hearing of Bluetooth devices that connect (ADR 0025).
+//! What brings a card: Bluetooth devices that connect (ADR 0025) and notifications (ADR 0031).
 
 use platform::bluetooth::{BluetoothNotice, ConnectionWatch};
 use platform::monitor::Monitor;
@@ -29,6 +29,17 @@ impl Dock {
         self.save_settings();
         self.watch_bluetooth(window);
         self.show_panel();
+    }
+
+    pub(super) fn toggle_notice_cards(&mut self) {
+        self.settings.notice_cards = !self.settings.notice_cards;
+        self.save_settings();
+        self.show_panel();
+    }
+
+    /// Whether new notifications show as cards of the dock's (ADR 0031).
+    pub(crate) fn wants_notice_cards(&self) -> bool {
+        self.settings.notice_cards
     }
 
     pub(super) fn note_bluetooth(&mut self, notice: BluetoothNotice) {

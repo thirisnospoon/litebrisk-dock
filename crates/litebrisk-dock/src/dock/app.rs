@@ -1,5 +1,6 @@
 //! The dock's behaviour: what each event changes, and how a frame is made from that.
 
+mod app_volume;
 mod area;
 mod arrivals;
 mod attention;
@@ -11,17 +12,21 @@ mod drops;
 mod keys;
 mod launches;
 mod levels;
+mod load;
+mod looking;
 mod marks;
 mod menu;
 mod menus;
 mod minimizing;
 mod options;
+mod places;
 mod previews;
 mod side;
 mod status;
 mod switching;
 mod tip;
 mod updates;
+mod wallpaper;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -38,6 +43,7 @@ use domain::spring::Spring;
 use platform::appbar::{AppBar, AppBarNotice};
 use platform::apps::{self, WindowId, WindowWatch};
 use platform::bluetooth::{BluetoothNotice, ConnectionWatch};
+use platform::captions::CaptionWatch;
 use platform::compose::RectF;
 use platform::drop_files::FileDrops;
 use platform::fullscreen::FrontWatch;
@@ -60,6 +66,7 @@ use store::{DataDir, Log, Pin, Place, Settings};
 use super::day::Click;
 use super::genie::Motion;
 use super::geometry::Geometry;
+pub(crate) use drops::APPS_FOLDER;
 use side::Untold;
 pub(crate) use side::{Common, News};
 
@@ -73,6 +80,7 @@ use crate::EXIT_BY_USER;
 use crate::dock::menu::{self as menu_rows, Command, Row};
 use crate::minimizing::AnimationOwner;
 use crate::taskbar::TaskbarOwner;
+use app_volume::AppVolume;
 use area::{
     CLOCK_TIMER, COVER_TIMER, GATHER_TIMER, LANGUAGE_TIMER, Notifications, PANEL_TIMER,
     SHELL_TIMER, TRAY_TIMER,
@@ -81,15 +89,20 @@ use attention::Attention;
 use bin::Bin;
 use carry::{Badge, Carry, Flight};
 use changeover::{ARRIVE_TIMER, Changeover};
+use drops::{HOLD_TIMER, Held};
 use keys::Keyed;
 use launches::{LAUNCH_TIMER, Launches};
 use levels::{FLYOUT_TIMER, Levels};
+use load::{BUSY_TIMER, LOAD_TIMER};
+use looking::Looking;
 use menu::Menu;
 use options::Autostart;
+use places::{PLACES_TIMER, WindowPlaces};
 use previews::{PREVIEW_TIMER, Previews};
 use switching::SWITCH_TIMER;
 use tip::{TIP_TIMER, Tip};
 use updates::{UPDATE_TIMER, Updates};
+use wallpaper::LivingWallpaper;
 
 /// The name of the item that opens the launchpad; no shell item is called that.
 const LAUNCHPAD: &str = "launchpad";
@@ -155,12 +168,18 @@ pub(crate) struct Dock {
     /// Likewise for Windows' own minimize animation. The main dock's.
     animation: Option<AnimationOwner>,
     minimizing: Option<MinimizeWatch>,
+    /// The main dock's.
+    wallpaper: LivingWallpaper,
+    /// While Windows' animation is off for minimizing. Goes before that is given back.
+    captions: Option<CaptionWatch>,
     menu_watch: Option<MenuWatch>,
     bluetooth: Option<ConnectionWatch>,
     /// Heard since the card's keeper last asked.
     connections: Vec<BluetoothNotice>,
     /// Windows to animate.
     motions: Vec<Motion>,
+    /// A window to bring forward softly.
+    turned: Option<WindowId>,
     launches: Launches,
     /// Where pins are saved; `None` without a data folder.
     settings_path: Option<PathBuf>,
@@ -197,11 +216,16 @@ pub(crate) struct Dock {
     marks_asked: bool,
     /// Files may be dropped on the icons.
     drops: Option<FileDrops>,
+    /// What a drag from another program rests on.
+    held: Option<Held>,
     /// Set while the dock itself has the keyboard.
     keyed: Option<Keyed>,
     /// Turns to another keyboard layout not made yet; `true` for the next one.
     layout_turns: Vec<bool>,
     levels: Levels,
+    app_volume: AppVolume,
+    window_places: WindowPlaces,
+    looking: Looking,
     /// The clock was clicked.
     clock_click: Option<Click>,
     /// The switcher's pictures are due.
@@ -360,9 +384,13 @@ impl Dock {
             marks: HashMap::new(),
             marks_asked: false,
             drops: None,
+            held: None,
             keyed: None,
             layout_turns: Vec::new(),
             levels: Levels::default(),
+            app_volume: AppVolume::default(),
+            window_places: WindowPlaces::default(),
+            looking: Looking::default(),
             clock_click: None,
             switch_due: false,
             recent: Recent::default(),
@@ -370,10 +398,13 @@ impl Dock {
                 .as_ref()
                 .map(|data| AnimationOwner::new(data.animation_journal())),
             minimizing: None,
+            wallpaper: LivingWallpaper::new(data.as_ref()),
+            captions: None,
             menu_watch: None,
             bluetooth: None,
             connections: Vec::new(),
             motions: Vec::new(),
+            turned: None,
             launches: Launches::default(),
             taskbar: data.map(|data| TaskbarOwner::new(data.journal())),
             icons: HashMap::new(),
@@ -444,6 +475,7 @@ impl Dock {
         self.relayout(window);
         self.show_cached_icons();
         self.watch_status(window);
+        self.watch_load(window);
         self.watch_bin(window);
         // Drawn while the answers are on their way.
         self.frame(window);
@@ -672,6 +704,8 @@ impl Dock {
             return;
         };
         let proportions = Proportions::new(&look).with_last_apart(self.settings.recycle_bin);
+        let height = monitor.bounds.height() as f32 / monitor.scale();
+        self.notifications.page.fit(height);
         let (panel, overflow) = self
             .notifications
             .lay_out(monitor.scale(), self.settings.battery_percent);
@@ -1129,6 +1163,7 @@ impl Dock {
             Done::Windows(running) => {
                 self.listing = false;
                 self.running = running;
+                self.note_places(window);
                 self.note_windows();
                 self.rearrange(window);
                 self.prune_attention();
@@ -1163,6 +1198,9 @@ impl Dock {
             Done::Autostart { turn, result } => self.autostart_answered(turn, result),
             Done::Sound(result) => self.sound_answered(window, result),
             Done::Level(result) => self.level_set(result),
+            Done::Load(result) => self.load_answered(window, result),
+            Done::Busy(result) => self.busy_answered(window, result),
+            Done::TurnApp { name, result } => self.app_volume_answered(window, name, result),
             Done::Mixer(result) => self.mixer_answered(window, result),
             Done::Network(result) => self.network_answered(window, result),
             Done::PowerMode {
@@ -1626,6 +1664,7 @@ impl Dock {
         self.windows = None;
         self.appbar = None;
         self.minimizing = None;
+        self.captions = None;
         self.menu_watch = None;
         self.bluetooth = None;
         if let Some(animation) = self.animation.take()
@@ -1633,6 +1672,7 @@ impl Dock {
         {
             animation.restore(&self.log);
         }
+        self.wallpaper.leave(restore_taskbar, &self.log);
         if let Some(mut taskbar) = self.taskbar.take() {
             if restore_taskbar {
                 taskbar.restore(&self.log);
@@ -1660,6 +1700,7 @@ impl Handler for Dock {
         self.respond(window, event);
         if let Some(over) = over {
             self.tip.over = over.filter(|_| !self.on_open_previews());
+            self.forget_app_volume();
             self.update_tip(window);
             self.update_previews(window, self.attended());
         } else if pressed {
@@ -1728,6 +1769,7 @@ impl Dock {
             Event::MiddleClick(point) => self.open_another(window, self.item_at(point)),
             Event::ButtonDown(Button::Right, _) => {}
             Event::DpiChanged | Event::DisplayChanged => {
+                self.monitors_changed(window);
                 self.relayout(window);
                 self.sides_stale = !self.is_side();
                 let screen = self.geometry.monitor;
@@ -1780,6 +1822,7 @@ impl Dock {
             Event::Wake => {
                 self.receive(window);
                 self.poll_updates(window);
+                self.poll_wallpaper();
                 self.poll_status();
                 self.poll_tray(window);
                 self.poll_marks(window);
@@ -1801,11 +1844,14 @@ impl Dock {
             }
             Event::Timer(CLOCK_TIMER) => {
                 self.update_clock(window);
+                self.note_places(window);
                 self.update_when_idle(window);
+                self.wallpaper.minute();
             }
             Event::ClockChanged => self.update_clock(window),
             Event::PowerChanged => self.update_battery(window),
             Event::RecycleBinChanged => self.update_bin_icon(),
+            Event::Wheel(turn) if self.tip.over.is_some() => self.turn_app_volume(window, turn),
             Event::Wheel(turn) => self.turn_volume(window, turn),
             Event::Timer(PREVIEW_TIMER) => self.preview_due(window),
             Event::Timer(TIP_TIMER) => self.tip_due(window),
@@ -1818,6 +1864,7 @@ impl Dock {
                 window.kill_timer(GATHER_TIMER);
                 self.gather_programs();
                 self.backdrop_due = true;
+                self.resume_wallpaper(window);
             }
             Event::Timer(SWITCH_TIMER) => self.switch_is_due(window),
             Event::Timer(ARRIVE_TIMER) => self.arrive(window),
@@ -1829,6 +1876,10 @@ impl Dock {
             Event::Brightness(percent) => self.brightness_changed(window, percent),
             Event::FlyoutHidden => self.show_brightness(),
             Event::WindowShown => self.window_shown(window),
+            Event::Timer(PLACES_TIMER) => self.places_due(window),
+            Event::Timer(LOAD_TIMER) => self.load_due(),
+            Event::Timer(BUSY_TIMER) => self.ask_busy_again(window),
+            Event::Timer(HOLD_TIMER) => self.hold_due(window),
             Event::Timer(LAUNCH_TIMER) => self.stop_expecting(window),
             Event::Timer(FLYOUT_TIMER) => self.flyout_due(window),
             Event::Timer(_) => {}

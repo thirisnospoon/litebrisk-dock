@@ -34,7 +34,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::System::Threading::{
     GetCurrentThread, GetThreadDescription, OpenThread, SetProcessShutdownParameters,
-    SetThreadDescription, SetThreadPriority, THREAD_PRIORITY_LOWEST,
+    SetThreadDescription, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_PRIORITY_LOWEST,
     THREAD_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::System::WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime};
@@ -459,6 +459,15 @@ pub fn lower_this_thread() {
     let this = unsafe { GetCurrentThread() };
     // SAFETY: a valid thread handle. A failure leaves the usual priority, which is no fault.
     let _ = unsafe { SetThreadPriority(this, THREAD_PRIORITY_LOWEST) };
+}
+
+/// From now on this thread gets the processor and the disk only when nothing else wants them.
+/// Of the thread and not of the process, whose memory Windows would then cut to some megabytes.
+pub fn work_in_background() {
+    // SAFETY: no arguments; the pseudo handle needs no closing.
+    let this = unsafe { GetCurrentThread() };
+    // SAFETY: a valid thread handle. A failure leaves the usual priority, which is no fault.
+    let _ = unsafe { SetThreadPriority(this, THREAD_MODE_BACKGROUND_BEGIN) };
 }
 
 /// One thread of a process, measured from outside.

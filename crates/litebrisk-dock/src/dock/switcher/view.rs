@@ -19,9 +19,10 @@ use platform::{PointPx, RectPx};
 use store::Log;
 
 use super::layout::{self, Layout};
-use super::{Candidate, Opening, turn_to};
+use super::{Candidate, Opening};
 use crate::dock::draw::{Frame, LARGE_FILL, draw_background, rounded};
 use crate::dock::style;
+use crate::dock::turning::bring_forward;
 
 const OPEN_SETTLE: Duration = Duration::from_millis(260);
 const LEAVE_SETTLE: Duration = Duration::from_millis(200);
@@ -239,7 +240,7 @@ impl View {
         let entry = &self.entries[self.selected];
         // Read before the window is restored or moves.
         self.growth = self.growth_of(window, entry);
-        turn_to(entry.id);
+        bring_forward(entry.id);
         self.leave();
     }
 

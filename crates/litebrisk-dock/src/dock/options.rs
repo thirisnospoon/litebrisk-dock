@@ -24,11 +24,22 @@ pub(crate) const TRACK_CENTER: f32 = 38.0;
 pub(crate) const GROUP_INDENT: f32 = 12.0;
 /// The height of the row of choices, centred on [`TRACK_CENTER`].
 pub(crate) const CHOICE_HEIGHT: f32 = 22.0;
+/// The room between two of the pictures to choose from, and how wide they are for their height.
+pub(crate) const PICTURE_GAP: f32 = 6.0;
+const PICTURE_SHAPE: f32 = 1.6;
+/// A monitor lower than this, in DIPs, has no room for large ones.
+const LOW: f32 = 840.0;
 pub(crate) const TOGGLE_WIDTH: f32 = 36.0;
 pub(crate) const TOGGLE_HEIGHT: f32 = 20.0;
 
 /// The label of [`Control::Autostart`] after Windows refused to change it.
 pub(crate) const AUTOSTART_REFUSED: &str = "Start at sign-in refused";
+
+/// The labels of [`Control::LivingWallpaper`] while it is not simply on or off.
+pub(crate) const WALLPAPER_FAILED: &str = "Wallpaper could not be drawn";
+pub(crate) const WALLPAPER_SLIDESHOW: &str = "Turn off the slideshow first";
+/// The label of [`Control::LandscapeWeather`] while there is no town.
+pub(crate) const WEATHER_NO_TOWN: &str = "Weather: set a town in calendar";
 
 /// A place in the view the user can point at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,14 +53,22 @@ pub(crate) enum Control {
     EveryMonitor,
     RecycleBin,
     BatteryPercent,
+    LoadIcon,
     WindowsKey,
     AltTab,
     DockKeys,
     LayoutPanel,
     VolumePanel,
+    NoticeCards,
+    QuickLook,
     Minimize,
+    SwitchAnimation,
+    WindowPlaces,
     SoftMenus,
     BluetoothCard,
+    LivingWallpaper,
+    Landscape,
+    LandscapeWeather,
     Autostart,
     CheckUpdates,
     IdleUpdates,
@@ -61,14 +80,36 @@ pub(crate) enum Control {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Group {
     Look,
+    Wallpaper,
+    Windows,
+    Cards,
     Keys,
     Updates,
+}
+
+impl Group {
+    const ALL: [Self; 6] = [
+        Self::Look,
+        Self::Wallpaper,
+        Self::Windows,
+        Self::Cards,
+        Self::Keys,
+        Self::Updates,
+    ];
 }
 
 /// Which rows show: at most one group is folded out, so the view stays short.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Page {
     open: Option<Group>,
+    /// Whether it has to do with little height.
+    low: bool,
+}
+
+/// How the pictures to choose from stand in lines under their label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Pictures {
+    pub(crate) across: usize,
 }
 
 /// The values a slider takes: every whole number in the range.
@@ -122,7 +163,7 @@ impl Switches {
 }
 
 impl Control {
-    pub(crate) const ALL: [Self; 22] = [
+    pub(crate) const ALL: [Self; 33] = [
         Self::Back,
         Self::IconSize,
         Self::Magnification,
@@ -133,15 +174,26 @@ impl Control {
         Self::EveryMonitor,
         Self::RecycleBin,
         Self::BatteryPercent,
+        Self::LoadIcon,
+        Self::Group(Group::Wallpaper),
+        Self::LivingWallpaper,
+        Self::Landscape,
+        Self::LandscapeWeather,
+        Self::Group(Group::Windows),
         Self::Minimize,
+        Self::SwitchAnimation,
+        Self::WindowPlaces,
         Self::SoftMenus,
+        Self::Group(Group::Cards),
         Self::BluetoothCard,
+        Self::VolumePanel,
+        Self::NoticeCards,
+        Self::QuickLook,
         Self::Group(Group::Keys),
         Self::WindowsKey,
         Self::AltTab,
         Self::DockKeys,
         Self::LayoutPanel,
-        Self::VolumePanel,
         Self::Group(Group::Updates),
         Self::CheckUpdates,
         Self::IdleUpdates,
@@ -150,17 +202,21 @@ impl Control {
     /// The group a setting is folded into; `None` for one that always shows.
     pub(crate) fn group(self) -> Option<Group> {
         match self {
-            Self::EveryMonitor
-            | Self::RecycleBin
-            | Self::BatteryPercent
-            | Self::Minimize
-            | Self::SoftMenus
-            | Self::BluetoothCard => Some(Group::Look),
-            Self::WindowsKey
-            | Self::AltTab
-            | Self::DockKeys
-            | Self::LayoutPanel
-            | Self::VolumePanel => Some(Group::Keys),
+            Self::EveryMonitor | Self::RecycleBin | Self::BatteryPercent | Self::LoadIcon => {
+                Some(Group::Look)
+            }
+            Self::LivingWallpaper | Self::Landscape | Self::LandscapeWeather => {
+                Some(Group::Wallpaper)
+            }
+            Self::Minimize | Self::SwitchAnimation | Self::WindowPlaces | Self::SoftMenus => {
+                Some(Group::Windows)
+            }
+            Self::BluetoothCard | Self::VolumePanel | Self::NoticeCards | Self::QuickLook => {
+                Some(Group::Cards)
+            }
+            Self::WindowsKey | Self::AltTab | Self::DockKeys | Self::LayoutPanel => {
+                Some(Group::Keys)
+            }
             Self::CheckUpdates | Self::IdleUpdates => Some(Group::Updates),
             Self::Back
             | Self::IconSize
@@ -188,12 +244,23 @@ impl Control {
             Self::LayoutPanel => "Language panel on Win+Space",
             Self::VolumePanel => "Volume and brightness panel",
             Self::Minimize => "Minimize animation",
+            Self::SwitchAnimation => "Smooth window switching",
+            Self::NoticeCards => "Notification cards",
+            Self::QuickLook => "Space shows the selected file",
+            Self::LoadIcon => "Processor and memory",
+            Self::WindowPlaces => "Remember window places",
             Self::SoftMenus => "Rounded system menus",
             Self::BluetoothCard => "Bluetooth connection card",
+            Self::LivingWallpaper => "Living wallpaper",
+            Self::Landscape => "Landscape",
+            Self::LandscapeWeather => "Weather of your town",
             Self::Autostart => "Start at sign-in",
             Self::CheckUpdates => "Check for updates",
             Self::IdleUpdates => "Install updates when idle",
-            Self::Group(Group::Look) => "Dock and windows",
+            Self::Group(Group::Look) => "Dock",
+            Self::Group(Group::Wallpaper) => "Wallpaper",
+            Self::Group(Group::Windows) => "Windows",
+            Self::Group(Group::Cards) => "Cards and panels",
             Self::Group(Group::Keys) => "Keyboard",
             Self::Group(Group::Updates) => "Updates",
         }
@@ -211,11 +278,23 @@ impl Control {
     }
 
     /// What there is to choose from, left to right, in the order of
-    /// [`MinimizeAnimation::ALL`](store::settings::MinimizeAnimation::ALL); empty for a control
-    /// that is no choice.
+    /// [`MinimizeAnimation::ALL`](store::settings::MinimizeAnimation::ALL) and
+    /// [`Landscape::ALL`](store::settings::Landscape::ALL); empty for a control that is no
+    /// choice. Landscapes are shown as pictures.
     pub(crate) fn choices(self) -> &'static [&'static str] {
         match self {
             Self::Minimize => &["Shrink", "Genie", "Off"],
+            Self::Landscape => &[
+                "Mountains",
+                "Volcano",
+                "Coast",
+                "Canyon",
+                "Forest",
+                "Pillars",
+                "Fjord",
+                "Glacier",
+                "Basalt",
+            ],
             _ => &[],
         }
     }
@@ -247,24 +326,58 @@ impl Control {
         }
     }
 
-    fn height(self) -> f32 {
+    fn height(self, pictures: Pictures) -> f32 {
         match self {
             Self::Back => HEADER,
+            Self::Landscape => LABEL_LINE + pictures.height_of(self.choices().len()),
             _ if self.steps().is_some() || !self.choices().is_empty() => SLIDER_ROW,
             _ => TOGGLE_ROW,
         }
     }
 }
 
+impl Pictures {
+    /// The height of one, in DIPs.
+    pub(crate) fn height(self) -> f32 {
+        let (left, right) = Control::Landscape.extent();
+        ((right - left) / self.across as f32 - PICTURE_GAP) / PICTURE_SHAPE
+    }
+
+    fn height_of(self, count: usize) -> f32 {
+        count.div_ceil(self.across) as f32 * (self.height() + PICTURE_GAP)
+    }
+
+    /// Which of `count` is at `x`, `y` below the top of the row; past an edge, the one at that
+    /// edge.
+    pub(crate) fn at(self, x: f32, y: f32, count: usize) -> usize {
+        let (left, right) = Control::Landscape.extent();
+        let across = (x - left) / (right - left) * self.across as f32;
+        let line = (y - LABEL_LINE) / (self.height() + PICTURE_GAP);
+        let column = (across.max(0.0) as usize).min(self.across - 1);
+        (line.max(0.0) as usize * self.across + column).min(count.saturating_sub(1))
+    }
+}
+
 impl Page {
+    /// Makes do with a monitor `height` DIPs high.
+    pub(crate) fn fit(&mut self, height: f32) {
+        self.low = height < LOW;
+    }
+
+    pub(crate) fn pictures(self) -> Pictures {
+        Pictures {
+            across: if self.low { 5 } else { 3 },
+        }
+    }
+
     /// The rows from the top, each with its top and bottom edges.
     pub(crate) fn rows(self) -> impl Iterator<Item = (Control, (f32, f32))> {
         Control::ALL
             .into_iter()
             .filter(move |control| control.group().is_none_or(|group| self.open == Some(group)))
-            .scan(OVERFLOW_PADDING, |bottom, control| {
+            .scan(OVERFLOW_PADDING, move |bottom, control| {
                 let top = *bottom;
-                *bottom += control.height();
+                *bottom += control.height(self.pictures());
                 Some((control, (top, *bottom)))
             })
     }
@@ -281,10 +394,16 @@ impl Page {
     }
 
     /// The height with the longest group folded out.
-    pub(crate) fn most_height() -> f32 {
-        [Group::Look, Group::Keys, Group::Updates]
+    pub(crate) fn most_height(self) -> f32 {
+        Group::ALL
             .into_iter()
-            .map(|group| Self { open: Some(group) }.height())
+            .map(|group| {
+                let page = Self {
+                    open: Some(group),
+                    ..self
+                };
+                page.height()
+            })
             .fold(0.0, f32::max)
     }
 
@@ -340,34 +459,28 @@ impl Steps {
 mod tests {
     use super::*;
 
-    const PAGES: [Page; 4] = [
-        Page { open: None },
-        Page {
-            open: Some(Group::Look),
-        },
-        Page {
-            open: Some(Group::Keys),
-        },
-        Page {
-            open: Some(Group::Updates),
-        },
-    ];
+    fn pages() -> impl Iterator<Item = Page> {
+        let groups = Group::ALL.into_iter().map(Some);
+        std::iter::once(None)
+            .chain(groups)
+            .flat_map(|open| [false, true].map(|low| Page { open, low }))
+    }
 
     #[test]
     fn rows_follow_each_other_without_gaps() {
-        for page in PAGES {
+        for page in pages() {
             let spans: Vec<(f32, f32)> = page.rows().map(|(_, span)| span).collect();
             assert!(spans.windows(2).all(|pair| pair[0].1 == pair[1].0));
             assert_eq!(spans[0].0, OVERFLOW_PADDING);
             assert_eq!(page.height(), spans[spans.len() - 1].1 + OVERFLOW_PADDING);
-            assert!(page.height() <= Page::most_height());
+            assert!(page.height() <= page.most_height());
         }
     }
 
     #[test]
     fn each_row_is_found_under_its_middle() {
         let x = WIDTH / 2.0;
-        for page in PAGES {
+        for page in pages() {
             for (control, (top, bottom)) in page.rows() {
                 assert_eq!(page.control_at(x, (top + bottom) / 2.0), Some(control));
             }
@@ -380,7 +493,7 @@ mod tests {
     #[test]
     fn every_setting_can_be_reached_and_one_group_is_open_at_a_time() {
         for control in Control::ALL {
-            assert!(PAGES.iter().any(|page| page.span(control).is_some()));
+            assert!(pages().any(|page| page.span(control).is_some()));
         }
         let mut page = Page::default();
         assert_eq!(page.span(Control::AltTab), None);
@@ -441,6 +554,37 @@ mod tests {
             Control::Minimize.choices().len(),
             store::settings::MinimizeAnimation::ALL.len()
         );
+        assert_eq!(
+            Control::Landscape.choices().len(),
+            store::settings::Landscape::ALL.len()
+        );
+    }
+
+    #[test]
+    fn each_picture_is_found_under_its_middle() {
+        let (left, right) = Control::Landscape.extent();
+        let count = Control::Landscape.choices().len();
+        for pictures in [Pictures { across: 3 }, Pictures { across: 5 }] {
+            let (width, height) = (
+                (right - left) / pictures.across as f32,
+                pictures.height() + PICTURE_GAP,
+            );
+            for picture in 0..count {
+                let x = left + width * ((picture % pictures.across) as f32 + 0.5);
+                let y = LABEL_LINE + height * ((picture / pictures.across) as f32 + 0.5);
+                assert_eq!(pictures.at(x, y, count), picture);
+            }
+            assert_eq!(pictures.at(0.0, 0.0, count), 0);
+            assert_eq!(pictures.at(WIDTH, 1000.0, count), count - 1);
+        }
+    }
+
+    /// 1920 x 1080 at 150% has 720 DIPs, and the dock needs some of them.
+    #[test]
+    fn the_longest_page_fits_a_small_laptop() {
+        let mut page = Page::default();
+        page.fit(720.0);
+        assert!(page.most_height() <= 660.0, "{}", page.most_height());
     }
 
     #[test]

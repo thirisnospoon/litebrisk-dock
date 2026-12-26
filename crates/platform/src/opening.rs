@@ -10,9 +10,9 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CHILDID_SELF, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EnumWindows, GWL_EXSTYLE, GWL_STYLE,
-    GetPropW, GetWindowLongPtrW, LWA_ALPHA, OBJID_WINDOW, PostMessageW, RemovePropW,
-    SetLayeredWindowAttributes, SetPropW, SetWindowLongPtrW, WINEVENT_OUTOFCONTEXT,
+    CHILDID_SELF, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EnumWindows, FindWindowExW,
+    GWL_EXSTYLE, GWL_STYLE, GetPropW, GetWindowLongPtrW, LWA_ALPHA, OBJID_WINDOW, PostMessageW,
+    RemovePropW, SetLayeredWindowAttributes, SetPropW, SetWindowLongPtrW, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WS_CAPTION, WS_EX_LAYERED,
 };
 use windows::core::{PCWSTR, w};
@@ -23,6 +23,11 @@ use crate::{Error, Result};
 
 /// Marks a window hidden here, for whoever has to give it back.
 const MARK: PCWSTR = w!("LitebriskDockConcealed");
+/// The class of the windows of Windows' own apps, such as notifications.
+pub(crate) const CORE_WINDOW: &str = "Windows.UI.Core.CoreWindow";
+const CORE_WINDOW_W: PCWSTR = w!("Windows.UI.Core.CoreWindow");
+/// More of them than there ever are.
+const MOST_CORE_WINDOWS: usize = 1000;
 /// The least opacity with which a window still takes the pointer.
 const UNSEEN: u8 = 1;
 /// More than show at once; the rest is not reported.
@@ -147,20 +152,7 @@ impl Concealed {
     #[must_use]
     pub fn new(window: WindowId) -> Option<Self> {
         let hwnd = window.hwnd();
-        let style = ex_style(hwnd);
-        let layered = WS_EX_LAYERED.0 as isize;
-        if !has_title_bar(hwnd) || style & layered != 0 {
-            return None;
-        }
-        // SAFETY: a constant name and a value that is only a mark; Windows drops it with the
-        // window.
-        unsafe { SetPropW(hwnd, MARK, Some(HANDLE(std::ptr::dangling_mut()))) }.ok()?;
-        let concealed = Self(window);
-        // SAFETY: sets a number; a window that has gone or refuses keeps its own.
-        unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | layered) };
-        // SAFETY: plain values; fails for a window that has gone, refuses or has no such style.
-        unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), UNSEEN, LWA_ALPHA) }.ok()?;
-        Some(concealed)
+        (has_title_bar(hwnd) && conceal(hwnd)).then(|| Self(window))
     }
 
     #[must_use]
@@ -182,20 +174,58 @@ impl Drop for Concealed {
     }
 }
 
+/// Marks a window and makes it transparent. False, and it is as it was, when it is see-through by
+/// itself or refuses.
+pub(crate) fn conceal(hwnd: HWND) -> bool {
+    let style = ex_style(hwnd);
+    let layered = WS_EX_LAYERED.0 as isize;
+    // SAFETY: a constant name and a value that is only a mark; Windows drops it with the window.
+    let marked = || unsafe { SetPropW(hwnd, MARK, Some(HANDLE(std::ptr::dangling_mut()))) };
+    if style & layered != 0 || marked().is_err() {
+        return false;
+    }
+    // SAFETY: sets a number; a window that has gone or refuses keeps its own.
+    unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | layered) };
+    let hidden = set_seen(hwnd, false);
+    if !hidden {
+        reveal(hwnd);
+    }
+    hidden
+}
+
+/// Shows a marked window or makes it transparent again. False when it refuses or has gone.
+pub(crate) fn set_seen(hwnd: HWND, seen: bool) -> bool {
+    let alpha = if seen { u8::MAX } else { UNSEEN };
+    // SAFETY: plain values; fails for a window that has gone, refuses or is not layered.
+    unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA) }.is_ok()
+}
+
+pub(crate) fn is_marked(hwnd: HWND) -> bool {
+    // SAFETY: a constant name; a window that has gone has no mark.
+    !unsafe { GetPropW(hwnd, MARK) }.is_invalid()
+}
+
 /// Gives back windows that a process hid and did not live to give back. Returns how many.
 pub fn give_back() -> usize {
     let mut handles: Vec<HWND> = Vec::new();
     // SAFETY: `collect` runs only during the call and receives a pointer to `handles`, which
     // outlives it. A failed enumeration leaves what was collected.
     let _ = unsafe { EnumWindows(Some(collect), LPARAM((&raw mut handles) as isize)) };
-    // SAFETY: a constant name; a window that has gone has no mark.
-    let is_marked = |hwnd: &HWND| !unsafe { GetPropW(*hwnd, MARK) }.is_invalid();
-    handles.into_iter().filter(is_marked).map(reveal).count()
+    // The enumeration leaves the windows of Windows' own apps out.
+    let next = |after: &HWND| {
+        // SAFETY: a constant name; a window that has gone since ends the search.
+        unsafe { FindWindowExW(None, Some(*after), CORE_WINDOW_W, PCWSTR::null()) }.ok()
+    };
+    handles.extend(std::iter::successors(next(&HWND::default()), next).take(MOST_CORE_WINDOWS));
+    handles
+        .into_iter()
+        .filter(|&hwnd| is_marked(hwnd))
+        .map(reveal)
+        .count()
 }
 
-fn reveal(hwnd: HWND) {
-    // SAFETY: plain values; fails for a window that has gone.
-    let _ = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), u8::MAX, LWA_ALPHA) };
+pub(crate) fn reveal(hwnd: HWND) {
+    set_seen(hwnd, true);
     let style = ex_style(hwnd) & !(WS_EX_LAYERED.0 as isize);
     // SAFETY: sets a number; a window that has gone keeps nothing.
     unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style) };
@@ -207,7 +237,7 @@ fn reveal(hwnd: HWND) {
     let _ = unsafe { RemovePropW(hwnd, MARK) };
 }
 
-fn ex_style(hwnd: HWND) -> isize {
+pub(crate) fn ex_style(hwnd: HWND) -> isize {
     // SAFETY: reads a number; a window that has gone gives zero.
     unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) }
 }

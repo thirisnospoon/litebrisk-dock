@@ -3,6 +3,39 @@
 All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.4.0 - 2026-12-26
+
+- While you drag a file, text or a picture, rest on an app in the dock: its window comes forward, so
+  you can drop into a chat or a folder there. With several windows, rest on the picture of one. An
+  app that is not running starts.
+- The settings of the calendar open those of Google Calendar and Outlook, and say step by step what
+  to copy there.
+- Switching windows is smooth: the one you choose in the dock or with the dock's Alt+Tab fades in
+  over the others. "Smooth window switching" in Dock settings turns it off.
+- Space on a file selected in File Explorer or on the desktop shows it at once: pictures, PDF, films,
+  sounds and text. The arrows go on to the next file. "Space shows the selected file" in Dock settings
+  turns it on; it is off by default.
+- Turn the wheel over an app's icon to change the volume of that app alone.
+- "Processor and memory" in Dock settings puts two small bars next to the clock. Click them to see
+  which programs keep the PC busy. It is off by default.
+- "Remember window places" in Dock settings sends windows back to where they were when a monitor is
+  connected again. It is off by default.
+- "Notifications" in the calendar opens a list of the dock's own, sorted by program, to open or clear.
+- "Notification cards" in Dock settings shows new notifications as cards in the dock's style. Those with
+  buttons or a picture show as Windows shows them. It is off by default.
+- Windows grow and shrink smoothly again when you maximize or restore them with the mouse, or drag them
+  to an edge.
+- "Living wallpaper" in Dock settings paints the desktop on your PC: mountains, a volcano, a coast, a
+  canyon, a forest, pillars of rock in the mist, a fjord, a glacier or a basalt beach, in the light of
+  the sun, the moon and the stars as they stand over you. One picture goes over into the next. It can
+  have the weather of the town you set in the calendar. Your own wallpaper comes back when you turn it
+  off or exit the dock. It is off by default.
+- Dock settings have three more groups: Wallpaper, Windows, and Cards and panels.
+- The number a program puts on its icon is drawn by the dock, sharp and in its own style.
+- Fixed: the number on an icon could stay after the program had taken it off.
+- Fixed: Run in the launchpad's menu did nothing.
+- Fixed: a message in the calendar's settings was cut off.
+
 ## 0.3.0 - 2026-12-25
 
 - A click on the clock opens a calendar of the dock's own, with the month and the events of a day.

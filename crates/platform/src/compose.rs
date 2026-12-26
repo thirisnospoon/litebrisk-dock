@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use windows::Foundation::Numerics::{Matrix3x2, Matrix4x4};
-use windows::Win32::Foundation::{HMODULE, POINT};
+use windows::Win32::Foundation::{HANDLE, HMODULE, POINT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
     D2D1_PIXEL_FORMAT,
@@ -263,6 +263,18 @@ impl Compositor {
     /// A layer around a visual another call made for this device.
     pub(crate) fn layer_of(&self, visual: IDCompositionVisual3) -> Result<Layer> {
         Layer::around(visual, &self.target)
+    }
+
+    /// A layer that shows what is drawn into the shared surface behind `handle`, which may be
+    /// closed after this.
+    pub(crate) fn layer_of_surface(&self, handle: HANDLE) -> Result<Layer> {
+        const SHOW: &str = "show a shared surface";
+        // SAFETY: a live handle of a composition surface.
+        let surface = unsafe { self.dcomp.CreateSurfaceFromHandle(handle) }.context(SHOW)?;
+        let layer = self.create_layer()?;
+        // SAFETY: the surface was opened by the visual's device.
+        unsafe { layer.visual.SetContent(&surface) }.context(SHOW)?;
+        Ok(layer)
     }
 
     /// Makes an image `width` by `height` pixels and draws it with `draw`, starting transparent.

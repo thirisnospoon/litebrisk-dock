@@ -288,10 +288,7 @@ impl Dock {
             .menu
             .rows
             .iter()
-            .map(|row| {
-                let value = row.level.as_ref()?.value();
-                self.notifications.text(&value, scale)
-            })
+            .map(|row| self.notifications.text(&row.value()?, scale))
             .collect();
         let check = self.notifications.glyph(style::CHECK_GLYPH, scale);
         let device = self.menu.rows.iter().filter_map(|row| row.level.as_ref());

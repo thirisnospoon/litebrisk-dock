@@ -7,15 +7,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use domain::apps::AppKey;
 use domain::launchpad::Order;
+use domain::load::{Share, Used, busiest, largest, shares};
 use platform::apps::{self, WindowId};
 use platform::autostart;
 use platform::brightness;
 use platform::drop_files;
 use platform::jump_list::{self, JumpList, Link};
+use platform::load::{self, Counters, Load};
 use platform::network::{self, Network, NetworkWatch};
 use platform::power::{self, PowerMode};
 use platform::recent_files::{self, OpenedBy};
@@ -35,6 +37,12 @@ use crate::product::AUTOSTART_TASK;
 const MAX_NAMES: usize = 256;
 /// The most recent files a menu shows.
 const MOST_RECENT: usize = 6;
+/// The most programs shown as keeping the PC busy, of each kind.
+const MOST_BUSY: usize = 4;
+/// The edge of their icons, in pixels: enough at the largest common scale.
+const PROGRAM_ICON: u32 = 32;
+/// A look at the processes older than this says little about what is busy now.
+const LOOK_LASTS: Duration = Duration::from_secs(10);
 
 pub(crate) enum Job {
     Icon {
@@ -96,6 +104,17 @@ pub(crate) enum Job {
         channel: Channel,
         percent: u8,
     },
+    /// Changes the volume of the program at `exe` by a part of its range; `name` is the item's.
+    TurnApp {
+        signal: Signal,
+        name: String,
+        exe: String,
+        by: f32,
+    },
+    /// Reads how busy the PC has been since the last time.
+    Load,
+    /// Finds the programs that keep the PC busy, or looks at them for the first time only.
+    Busy { again: bool },
     /// Reads the volume of each program with sound.
     Mixer { signal: Signal },
     /// Reads the network. The first one also starts raising the signal when it changes.
@@ -132,6 +151,24 @@ pub(crate) struct Running {
     pub(crate) name: Option<String>,
 }
 
+/// The programs that keep the PC busy, by their names.
+#[derive(Debug)]
+pub(crate) enum Busy {
+    /// There was nothing to compare with; ask again after `load::APART`.
+    Wait,
+    Programs {
+        busiest: Vec<Share<Program>>,
+        largest: Vec<Share<Program>>,
+    },
+}
+
+/// A running program as the user knows it.
+#[derive(Debug)]
+pub(crate) struct Program {
+    pub(crate) name: String,
+    pub(crate) icon: Option<Arc<Pixels>>,
+}
+
 pub(crate) enum Done {
     Offers {
         name: String,
@@ -166,6 +203,14 @@ pub(crate) enum Done {
     /// The volume; `None` without an output device.
     Sound(platform::Result<Option<Volume>>),
     Level(platform::Result<()>),
+    /// `None` the first time.
+    Load(platform::Result<Option<Load>>),
+    Busy(platform::Result<Busy>),
+    /// The volume of an item's program; `None` when it has no sound now.
+    TurnApp {
+        name: String,
+        result: platform::Result<Option<Volume>>,
+    },
     /// Each with its name.
     Mixer(platform::Result<Vec<(String, SourceVolume)>>),
     /// The network; `None` when the PC is on none.
@@ -316,6 +361,19 @@ fn run(job: Job, kept: &mut Kept) -> Done {
             channel,
             percent,
         } => Done::Level(kept.set_level(signal, &channel, percent)),
+        Job::TurnApp {
+            signal,
+            name,
+            exe,
+            by,
+        } => Done::TurnApp {
+            name,
+            result: kept
+                .output(signal)
+                .and_then(|sound| sound.turn_program(&exe, by)),
+        },
+        Job::Load => Done::Load(kept.load()),
+        Job::Busy { again } => Done::Busy(kept.busy(again)),
         Job::Mixer { signal } => Done::Mixer(kept.mixer(signal)),
         Job::Network { signal } => Done::Network(kept.network(signal)),
         Job::PowerMode { plugged_in, set } => Done::PowerMode {
@@ -385,6 +443,12 @@ fn fail(job: Job, error: &platform::Error) -> Done {
         Job::Windows => Done::Windows(Vec::new()),
         Job::Sound { .. } => Done::Sound(Err(error.clone())),
         Job::Level { .. } => Done::Level(Err(error.clone())),
+        Job::TurnApp { name, .. } => Done::TurnApp {
+            name,
+            result: Err(error.clone()),
+        },
+        Job::Load => Done::Load(Err(error.clone())),
+        Job::Busy { .. } => Done::Busy(Err(error.clone())),
         Job::Mixer { .. } => Done::Mixer(Err(error.clone())),
         Job::Network { .. } => Done::Network(Err(error.clone())),
         Job::PowerMode { plugged_in, set } => Done::PowerMode {
@@ -439,9 +503,14 @@ struct Kept {
     sound: Option<Sound>,
     /// Names of programs with sound, by path.
     programs: HashMap<String, String>,
+    /// Icons of programs that keep the PC busy, by path.
+    icons: HashMap<String, Option<Arc<Pixels>>>,
     /// What Windows knows programs without an AppUserModelID as, by path.
     program_ids: HashMap<String, Vec<String>>,
     network: Option<NetworkWatch>,
+    counters: Option<Counters>,
+    /// What the processes had used at the last look.
+    used: Option<(Instant, Vec<Used<String>>)>,
 }
 
 impl Kept {
@@ -488,6 +557,43 @@ impl Kept {
             .collect())
     }
 
+    fn load(&mut self) -> platform::Result<Option<Load>> {
+        let now = Counters::read()?;
+        let before = self.counters.replace(now);
+        before.map(|before| now.since(&before)).transpose()
+    }
+
+    fn busy(&mut self, again: bool) -> platform::Result<Busy> {
+        let recent = self.used.take_if(|(at, _)| at.elapsed() < LOOK_LASTS);
+        let Some((at, before)) = recent.filter(|_| again) else {
+            self.used = Some((Instant::now(), load::processes()?));
+            return Ok(Busy::Wait);
+        };
+        let passed = at.elapsed();
+        if passed < load::APART {
+            self.used = Some((at, before));
+            return Ok(Busy::Wait);
+        }
+        let now = load::processes()?;
+        let shares = shares(&before, &now, passed, load::processors());
+        let mut named = |list: Vec<Share<String>>| {
+            list.into_iter()
+                .map(|share| Share {
+                    cpu: share.cpu,
+                    memory: share.memory,
+                    program: Program {
+                        icon: self.program_icon(&share.program),
+                        name: self.source_name(&Source::Program(share.program)),
+                    },
+                })
+                .collect()
+        };
+        Ok(Busy::Programs {
+            busiest: named(busiest(&shares, MOST_BUSY)),
+            largest: named(largest(&shares, MOST_BUSY)),
+        })
+    }
+
     fn jump_list(&mut self, key: &AppKey) -> platform::Result<JumpList> {
         if let Some(id) = key.app_id() {
             return jump_list::read(&[id.to_owned()]);
@@ -503,6 +609,18 @@ impl Kept {
         }
         let ids = shell::program_ids(exe)?;
         jump_list::read(self.program_ids.entry(exe.to_owned()).or_insert(ids))
+    }
+
+    fn program_icon(&mut self, path: &str) -> Option<Arc<Pixels>> {
+        if let Some(icon) = self.icons.get(path) {
+            return icon.clone();
+        }
+        if self.icons.len() >= MAX_NAMES {
+            self.icons.clear();
+        }
+        let icon = shell::icon(path, PROGRAM_ICON).ok().map(Arc::new);
+        self.icons.insert(path.to_owned(), icon.clone());
+        icon
     }
 
     fn source_name(&mut self, source: &Source) -> String {

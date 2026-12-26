@@ -6,14 +6,14 @@ raising it.
 
 | Measure | Limit | Measured |
 |---|---|---|
-| `litebrisk-dock.exe` size | 3 MB | 2.1 MB |
-| Dock process created to its window visible, median of 3 | 150 ms | 117 ms |
-| Dock process idle, private working set | 25 MB | 15.3 MB |
-| Supervisor process, private working set | 3 MB | 1.4 MB |
+| `litebrisk-dock.exe` size | 3 MB | 2.96 MB |
+| Dock process created to its window visible, median of 3 | 150 ms | 134 ms |
+| Dock process idle, private working set | 25 MB | 16.0 MB |
+| Supervisor process, private working set | 3 MB | 1.5 MB |
 | Cycles on the dock's own threads over 10 s, nothing changing | 0 | 0 |
 | Cycles in the supervisor over 10 s | 0 | 0 |
 
-Measured 2026-12-25 with version 0.3.0 on the reference PC (Ryzen 7 7735HS, Radeon 680M,
+Measured 2026-12-26 with the changes after 0.3.0, the living wallpaper among them, on the reference PC (Ryzen 7 7735HS, Radeon 680M,
 Windows 11), 1920×1080 at 100%, with the owner's usual programs open.
 
 The start depends on what else the PC does, so versions are compared by launching them in turn.
@@ -27,6 +27,12 @@ While nothing moves, both processes sleep: no polling, and one timer, the clock'
 minute on the minute. The dock's UI thread
 blocks in `WaitMessage`; the supervisor blocks in `MsgWaitForMultipleObjectsEx` on the
 dock's process handle.
+
+One setting is an exception, off by default: with "Processor and memory" on, the dock reads three
+counters every two seconds while it can be seen (ADR 0029). The numbers above are without it.
+
+While the mouse moves, a thread of the dock wakes with it to hear of a press on a title bar (ADR 0032).
+It sleeps while the mouse rests.
 
 The dock wakes for input over its window, for shell and appbar notifications, when a
 window on the desktop is created, destroyed or activated, when a program's tray icon looks
@@ -65,6 +71,14 @@ The time counted is from the system creating the dock process to its window bein
 which follows the first commit. About 25 ms of it is the loader, about 40 ms creating the
 composition and drawing devices. Taking the screen edge from Explorer and hiding the
 taskbar come after the window is shown and are not counted.
+
+## Living wallpaper
+
+Off by default, and in a process of its own that ends (ADR 0033). Measured by hand on 2026-12-25 at
+1920 x 1200: 6 pictures at the lowest priority take 40 to 48 s, 1.5 to 2 s of processor time and
+105 to 115 MB of private memory. The first picture after a click takes 5 to 16 s with a new shape and
+about 1 s with a kept one; a new shape needs up to 500 MB for those seconds. A shape is 60 to 100 MB on
+disk, a picture 2 to 3 MB. Heat and power use were not measured.
 
 ## How
 

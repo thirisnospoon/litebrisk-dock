@@ -4,13 +4,14 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows::Win32::Globalization::{
-    DATE_LONGDATE, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_IFIRSTDAYOFWEEK,
-    LOCALE_IMEASURE, LOCALE_SISO639LANGNAME, LOCALE_SSHORTESTDAYNAME1, TIME_NOSECONDS,
+    DATE_LONGDATE, GEO_LATITUDE, GEO_LONGITUDE, GetDateFormatEx, GetGeoInfoEx, GetLocaleInfoEx,
+    GetTimeFormatEx, GetUserDefaultGeoName, LOCALE_IFIRSTDAYOFWEEK, LOCALE_IMEASURE,
+    LOCALE_SISO639LANGNAME, LOCALE_SSHORTESTDAYNAME1, TIME_NOSECONDS,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Time::{
-    FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx,
-    TzSpecificLocalTimeToSystemTimeEx,
+    DYNAMIC_TIME_ZONE_INFORMATION, FileTimeToSystemTime, GetDynamicTimeZoneInformation,
+    SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx, TzSpecificLocalTimeToSystemTimeEx,
 };
 use windows::core::{PCWSTR, w};
 
@@ -214,6 +215,32 @@ pub fn region() -> Region {
     }
 }
 
+/// The latitude and longitude of the middle of the region set in Windows, in degrees.
+#[must_use]
+pub fn region_middle() -> Option<(f64, f64)> {
+    let mut name = [0u16; 16];
+    // SAFETY: the buffer comes with its length.
+    if unsafe { GetUserDefaultGeoName(&mut name) } <= 1 {
+        return None;
+    }
+    let read = |what| {
+        let mut buffer = [0u16; 32];
+        // SAFETY: a name with its terminating NUL; the buffer comes with its length.
+        let len = unsafe { GetGeoInfoEx(PCWSTR(name.as_ptr()), what, Some(&mut buffer)) };
+        text(&buffer, len).trim().parse::<f64>().ok()
+    };
+    Some((read(GEO_LATITUDE)?, read(GEO_LONGITUDE)?))
+}
+
+/// How many minutes the time zone here is ahead of UTC, without summer time.
+#[must_use]
+pub fn zone_minutes() -> i32 {
+    let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
+    // SAFETY: a valid out pointer. When it fails the zone stays UTC.
+    unsafe { GetDynamicTimeZoneInformation(&mut zone) };
+    -zone.Bias
+}
+
 /// How long until the minute changes.
 #[must_use]
 pub fn until_next_minute() -> Duration {
@@ -243,6 +270,15 @@ mod tests {
         assert!(time.chars().any(|c| c.is_ascii_digit()), "{time}");
         assert!(date.chars().any(|c| c.is_ascii_digit()), "{date}");
         assert!(long_date().chars().count() > date.chars().count());
+    }
+
+    #[test]
+    fn the_zone_and_the_region_are_on_the_earth() {
+        assert!((-12 * 60..=14 * 60).contains(&zone_minutes()));
+        let Some((latitude, longitude)) = region_middle() else {
+            return;
+        };
+        assert!(latitude.abs() <= 90.0 && longitude.abs() <= 180.0);
     }
 
     #[test]

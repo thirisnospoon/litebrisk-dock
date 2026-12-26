@@ -46,7 +46,7 @@ use crate::bluetooth::{self, BluetoothNotice};
 use crate::error::Context;
 use crate::input::{self, KeyUse};
 use crate::volume_keys::VolumeKey;
-use crate::{Error, PointPx, RectPx, Result, brightness, volume_keys};
+use crate::{Error, PointPx, RectPx, Result, brightness, close_keys, volume_keys};
 
 /// Sent after TrackMouseEvent when the pointer leaves. Defined here because the `windows`
 /// crate files it under common controls, a feature this crate does not otherwise need.
@@ -494,6 +494,19 @@ impl WindowRef {
         }
     }
 
+    /// Lets the pointer through to the windows below, or takes it. As [`Options::click_through`],
+    /// only for a composited window.
+    pub fn set_click_through(self, through: bool) {
+        // SAFETY: a plain read of a live window's style.
+        let style = unsafe { GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) };
+        let bits = (WS_EX_TRANSPARENT | WS_EX_LAYERED).0 as isize;
+        let changed = if through { style | bits } else { style & !bits };
+        if changed != style {
+            // SAFETY: as above; only these two bits change.
+            unsafe { SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, changed) };
+        }
+    }
+
     /// Makes the window the active one, so it gets keys and hears [`Event::Deactivated`] when
     /// the user turns to another window. Windows allows it only in answer to the user's input
     /// to this process; false when it was refused.
@@ -674,6 +687,7 @@ unsafe extern "system" fn window_proc<H: Handler>(
                 })
             }
         }
+        WM_HOTKEY if close_keys::pressed(wparam) => Some(Event::CloseRequested),
         WM_HOTKEY => volume_keys::pressed(wparam).map(Event::VolumeKey),
         WM_KEYDOWN => Some(Event::Key(wparam.0 as u16)),
         // DefWindowProc below frees what `lparam` leads to.

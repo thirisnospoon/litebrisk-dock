@@ -2,12 +2,14 @@
 //! from the menu's top-left corner.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use platform::apps::WindowId;
 use platform::compose::RectF;
 use platform::input::KeyboardLayout;
 use platform::jump_list::{Action, JumpList, Link};
 use platform::power::PowerMode;
+use platform::shell::Pixels;
 use platform::sound::Source;
 
 use super::file_labels::labels;
@@ -32,6 +34,12 @@ const BUTTON: f32 = 32.0;
 const BUTTON_GAP: f32 = 14.0;
 /// Room for a level's value next to its label.
 const LEVEL_VALUE: f32 = 64.0;
+/// Room for the value of a reading next to its label.
+const READING_VALUE: f32 = 76.0;
+const READING_WIDTH: f32 = 270.0;
+/// The icon in front of a reading, and the room it takes with the gap after it.
+pub(crate) const READING_ICON: f32 = 18.0;
+const ICON_COLUMN: f32 = 28.0;
 /// The most characters of a program's name beside its level.
 const MAX_SOURCE: usize = 28;
 
@@ -103,12 +111,22 @@ impl Level {
     }
 }
 
+/// Something measured: the value stands at the right end of the row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reading {
+    pub(crate) value: String,
+    /// How much of the whole it is, drawn as a bar under the label.
+    pub(crate) percent: Option<u8>,
+    pub(crate) icon: Option<Arc<Pixels>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Row {
     /// None for a line that only says something. Beside a level it is the command of a button.
     pub(crate) command: Option<Command>,
     pub(crate) label: String,
     pub(crate) level: Option<Level>,
+    pub(crate) reading: Option<Reading>,
     /// Shown with a check mark: the current choice.
     pub(crate) checked: bool,
     /// Starts a group: a hairline above it.
@@ -240,7 +258,7 @@ pub(crate) fn system_rows(system: &str) -> Vec<Row> {
                 Command::OpenElevated(TERMINAL.into()),
                 "Terminal as administrator",
             ),
-            open(tool("Taskmgr.exe"), "Task Manager"),
+            task_manager(system),
         ],
         vec![
             settings("ms-settings:", "Settings"),
@@ -255,6 +273,13 @@ pub(crate) fn system_rows(system: &str) -> Vec<Row> {
         ],
     ];
     grouped(groups)
+}
+
+pub(crate) fn task_manager(system: &str) -> Row {
+    Row::new(
+        Command::Open(format!(r"{system}\Taskmgr.exe")),
+        "Task Manager",
+    )
 }
 
 /// The rows for the user's folders and the `drives` in the menu of File Explorer.
@@ -339,6 +364,7 @@ impl Row {
             command: None,
             label: label.into(),
             level: None,
+            reading: None,
             checked: false,
             separated: false,
         }
@@ -349,6 +375,25 @@ impl Row {
             level: Some(level),
             ..Self::note(cut(label.trim(), MAX_SOURCE))
         }
+    }
+
+    pub(crate) fn reading(reading: Reading, label: &str) -> Self {
+        Self {
+            reading: Some(reading),
+            ..Self::note(cut(label.trim(), MAX_SOURCE))
+        }
+    }
+
+    /// What stands at the right end of the row.
+    pub(crate) fn value(&self) -> Option<String> {
+        let level = self.level.as_ref().map(Level::value);
+        level.or_else(|| Some(self.reading.as_ref()?.value.clone()))
+    }
+
+    /// Whether a track or a bar runs under its label.
+    fn has_track(&self) -> bool {
+        let reading = self.reading.as_ref();
+        self.level.is_some() || reading.is_some_and(|reading| reading.percent.is_some())
     }
 
     /// The same level with a button for `command` beside it.
@@ -370,7 +415,7 @@ impl Row {
 
     /// Without the room for the hairline above.
     fn inner_height(&self) -> f32 {
-        if self.level.is_some() { LEVEL_ROW } else { ROW }
+        if self.has_track() { LEVEL_ROW } else { ROW }
     }
 
     fn height(&self) -> f32 {
@@ -384,8 +429,18 @@ pub(crate) fn size(rows: &[Row], label: f32) -> (f32, f32) {
     if rows.iter().any(|row| row.level.is_some()) {
         width = (width + LEVEL_VALUE).max(LEVEL_WIDTH);
     }
+    if rows.iter().any(|row| row.reading.is_some()) {
+        width = (width + ICON_COLUMN + READING_VALUE).max(READING_WIDTH);
+    }
     let height = 2.0 * OVERFLOW_PADDING + rows.iter().map(Row::height).sum::<f32>();
     (width.ceil().max(MIN_WIDTH), height)
+}
+
+/// Where the label of a reading starts, after its icon.
+pub(crate) fn reading_label(rows: &[Row], index: usize) -> f32 {
+    let reading = rows.get(index).and_then(|row| row.reading.as_ref());
+    let icon = reading.is_some_and(|reading| reading.icon.is_some());
+    columns(rows).1 + if icon { ICON_COLUMN } else { 0.0 }
 }
 
 /// Where check marks and labels start.
@@ -679,6 +734,32 @@ mod tests {
         assert!(track(&rows, 0, width).1 < button.left);
         assert_eq!(track(&rows, 1, width).1, button.right);
         assert!(super::button(&rows, 1, width).is_none());
+    }
+
+    #[test]
+    fn a_reading_has_a_bar_only_as_a_part_of_a_whole_and_cannot_be_chosen() {
+        let reading = |percent, icon| Reading {
+            value: "8%".into(),
+            percent,
+            icon,
+        };
+        let icon = Arc::new(Pixels {
+            width: 1,
+            height: 1,
+            data: vec![0; 4],
+        });
+        let rows = [
+            Row::reading(reading(Some(8), None), "Processor"),
+            Row::reading(reading(None, Some(icon)), "Notes"),
+        ];
+        let height = |index| {
+            let (top, bottom) = span(&rows, index);
+            bottom - top
+        };
+        assert_eq!((height(0), height(1)), (LEVEL_ROW, ROW));
+        assert!(reading_label(&rows, 1) > reading_label(&rows, 0));
+        assert!(size(&rows, 200.0).0 >= reading_label(&rows, 1) + 200.0 + READING_VALUE);
+        assert_eq!(step(&rows, None, true), None);
     }
 
     #[test]

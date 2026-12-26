@@ -30,6 +30,14 @@ impl AnimationOwner {
             .is_ok()
     }
 
+    /// Whether the user has it on: only then is it recorded.
+    pub(crate) fn was_on(&self) -> bool {
+        matches!(
+            self.0.load(),
+            Ok(Loaded::Present(AnimationState { minimize: true }))
+        )
+    }
+
     pub(crate) fn restore(&self, log: &Log) {
         restore(&self.0, log);
     }

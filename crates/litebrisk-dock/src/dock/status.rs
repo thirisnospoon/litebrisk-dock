@@ -1,9 +1,12 @@
 //! The battery, the sound and the network as signs and words (ADR 0009). The signs of the
 //! sound and the network are glyphs of Segoe Fluent Icons.
 
+use platform::load::Load;
 use platform::network::{Link, Network};
 use platform::power::{Battery, PowerMode};
 use platform::sound::Volume;
+
+use super::style::LOAD_STEPS;
 
 pub(crate) const BRIGHTNESS: &str = "\u{E706}";
 const MUTED: &str = "\u{E74F}";
@@ -193,6 +196,50 @@ pub(crate) fn describe_network(network: &Known<Network>) -> Option<String> {
     }
 }
 
+/// How far the bars of the load are filled, in steps of `style::LOAD_STEPS`: a change too small
+/// to see draws nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct LoadBars {
+    pub(crate) cpu: u8,
+    pub(crate) memory: u8,
+}
+
+pub(crate) fn load_bars(load: Option<&Load>) -> LoadBars {
+    let steps = |part: f32| (part.clamp(0.0, 1.0) * f32::from(LOAD_STEPS)).round() as u8;
+    load.map_or_else(LoadBars::default, |load| LoadBars {
+        cpu: steps(load.cpu),
+        memory: steps(load.memory_used as f32 / load.memory.max(1) as f32),
+    })
+}
+
+pub(crate) fn describe_load(load: &Load) -> Vec<String> {
+    vec![
+        format!("Processor {:.0}%", load.cpu * 100.0),
+        format!("Memory {} of {}", size(load.memory_used), size(load.memory)),
+        format!(
+            "Network {}/s in, {}/s out",
+            size(load.received),
+            size(load.sent)
+        ),
+    ]
+}
+
+/// "14.2 GB": in units of 1024, as Windows shows memory.
+pub(crate) fn size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 999.5 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit >= 1 && value < 99.95 {
+        format!("{value:.1} {}", UNITS[unit])
+    } else {
+        format!("{value:.0} {}", UNITS[unit])
+    }
+}
+
 /// As Windows' settings call it.
 pub(crate) fn mode_name(mode: PowerMode) -> &'static str {
     match mode {
@@ -205,6 +252,29 @@ pub(crate) fn mode_name(mode: PowerMode) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_have_a_unit_that_keeps_them_short() {
+        assert_eq!(size(0), "0 KB");
+        assert_eq!(size(300 * 1024), "300 KB");
+        assert_eq!(size(1020 * 1024), "1.0 MB");
+        assert_eq!(size(350 << 20), "350 MB");
+        assert_eq!(size(15_247_000_000), "14.2 GB");
+    }
+
+    #[test]
+    fn the_bars_move_in_steps() {
+        let load = |cpu| Load {
+            cpu,
+            memory_used: 5,
+            memory: 15,
+            received: 0,
+            sent: 0,
+        };
+        let bars = load_bars(Some(&load(1.0)));
+        assert_eq!((bars.cpu, bars.memory), (LOAD_STEPS, LOAD_STEPS / 3));
+        assert_eq!(load_bars(Some(&load(0.5))), load_bars(Some(&load(0.51))));
+    }
 
     fn battery(percent: u8, plugged_in: bool, minutes_left: Option<u32>) -> Battery {
         Battery {

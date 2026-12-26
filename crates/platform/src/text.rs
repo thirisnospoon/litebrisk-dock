@@ -1,10 +1,11 @@
 //! Text laid out with DirectWrite, drawn into an image with [`crate::compose::Canvas::draw_text`].
 
+use windows::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
-    IDWriteFactory, IDWriteTextLayout,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_EMERGENCY_BREAK,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextLayout,
 };
 use windows::core::{HSTRING, w};
 
@@ -98,6 +99,55 @@ pub struct Text {
     pub(crate) layout: IDWriteTextLayout,
     pub width: f32,
     pub height: f32,
+}
+
+impl Fonts {
+    /// `text` with all its lines, long ones broken to be at most `width` pixels wide.
+    pub fn page(&self, text: &str, font: Font, width: f32) -> Result<Text> {
+        const LAY_OUT: &str = "lay out a page of text";
+        // SAFETY: plain calls on the live factory with strings that outlive them.
+        let format = unsafe {
+            self.factory.CreateTextFormat(
+                &HSTRING::from(font.family),
+                None,
+                DWRITE_FONT_WEIGHT(i32::from(font.weight)),
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                font.size,
+                w!(""),
+            )
+        }
+        .context(LAY_OUT)?;
+        let units: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: as above; the layout copies the text.
+        let layout = unsafe {
+            self.factory
+                .CreateTextLayout(&units, &format, width, f32::MAX)
+        }
+        .context(LAY_OUT)?;
+        // Words longer than a line are broken as well.
+        // SAFETY: a plain call on the new layout.
+        unsafe { layout.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK) }.context(LAY_OUT)?;
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: `metrics` is a valid out pointer.
+        unsafe { layout.GetMetrics(&mut metrics) }.context(LAY_OUT)?;
+        Ok(Text {
+            layout,
+            width: metrics.width,
+            height: metrics.height,
+        })
+    }
+}
+
+/// Text in the code page Windows uses for programs without Unicode.
+#[must_use]
+pub fn from_ansi(bytes: &[u8]) -> String {
+    // SAFETY: without a buffer the call only counts.
+    let length = unsafe { MultiByteToWideChar(CP_ACP, Default::default(), bytes, None) };
+    let mut units = vec![0; usize::try_from(length).unwrap_or(0)];
+    // SAFETY: the buffer is writable for its length.
+    unsafe { MultiByteToWideChar(CP_ACP, Default::default(), bytes, Some(&mut units)) };
+    String::from_utf16_lossy(&units)
 }
 
 #[cfg(test)]

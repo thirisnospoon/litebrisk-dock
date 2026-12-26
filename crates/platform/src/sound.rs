@@ -232,6 +232,33 @@ impl Sound {
         Ok(())
     }
 
+    /// Changes the volume of the program at `exe` by a part of its range, and returns what it is
+    /// then; `None` when the program has no sound now. Its streams get the volume of the
+    /// loudest.
+    pub fn turn_program(&mut self, exe: &str, by: f32) -> Result<Option<Volume>> {
+        let mut sessions = self.sessions()?;
+        sessions.retain(|session| {
+            matches!(&session.source, Source::Program(path) if path.to_lowercase() == exe.to_lowercase())
+        });
+        let mut loudest: Option<f32> = None;
+        for session in &sessions {
+            // SAFETY: a query on a live interface; a stream that has ended fails.
+            if let Ok(level) = unsafe { session.volume.GetMasterVolume() } {
+                loudest = Some(loudest.map_or(level, |known| known.max(level)));
+            }
+        }
+        let Some(loudest) = loudest else {
+            return Ok(None);
+        };
+        let level = (loudest + by).clamp(0.0, 1.0);
+        let source = sessions.swap_remove(0).source;
+        self.set_source(&source, level)?;
+        Ok(Some(Volume {
+            percent: percent(level),
+            muted: false,
+        }))
+    }
+
     fn sessions(&mut self) -> Result<Vec<Session>> {
         const LIST: &str = "list the programs with sound";
         self.follow();

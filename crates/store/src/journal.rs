@@ -1,5 +1,5 @@
 //! The journals of what the dock changes in Windows: the state from before, of the taskbar
-//! (ADR 0002) and of the minimize animation (ADR 0022).
+//! (ADR 0002), of the minimize animation (ADR 0022) and of the wallpaper (ADR 0033).
 //!
 //! A file exists exactly while the dock owns what it is about. Its presence means "restore from
 //! here"; restoring ends by deleting it.
@@ -14,9 +14,11 @@ use crate::{Loaded, Result, fs};
 
 pub(crate) const FILE: &str = "taskbar.json";
 pub(crate) const ANIMATION_FILE: &str = "animation.json";
+pub(crate) const WALLPAPER_FILE: &str = "wallpaper.json";
 
-/// A journal is one small object; anything larger was not written by the dock.
-const LIMIT: u64 = 4 * 1024;
+/// A journal is one small object, at most a path per monitor; anything larger was not written by
+/// the dock.
+const LIMIT: u64 = 64 * 1024;
 
 /// The parts of the taskbar's state the dock changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +38,16 @@ impl TaskbarState {
 #[serde(deny_unknown_fields)]
 pub struct AnimationState {
     pub minimize: bool,
+}
+
+/// The user's own wallpaper.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WallpaperState {
+    /// Windows' name of each monitor and its picture; empty for a plain colour.
+    pub pictures: Vec<(String, String)>,
+    /// How pictures fit the screen, as Windows numbers it.
+    pub position: i32,
 }
 
 /// The journal file of one state.
@@ -74,12 +86,17 @@ impl<T: Serialize + DeserializeOwned> Journal<T> {
         if self.path.exists() {
             return Ok(false);
         }
+        self.replace(state)?;
+        Ok(true)
+    }
+
+    /// Records `state` in place of what is there: for one that has grown.
+    pub fn replace(&self, state: &T) -> Result<()> {
         let bytes = serde_json::to_vec(state).map_err(|source| crate::Error::Encode {
             file: self.file,
             source,
         })?;
-        fs::write_atomic(&self.path, &bytes, self.file)?;
-        Ok(true)
+        fs::write_atomic(&self.path, &bytes, self.file)
     }
 
     /// Deletes the journal once the state it holds is back.
@@ -141,7 +158,7 @@ mod tests {
             b"not json".to_vec(),
             br#"{"auto_hide": "yes"}"#.to_vec(),
             br#"{"auto_hide": true, "extra": 1}"#.to_vec(),
-            vec![b' '; 5000],
+            [br#"{"auto_hide": true}"#.as_slice(), &vec![b' '; 70_000]].concat(),
         ] {
             std::fs::write(&path, content).unwrap();
             assert_eq!(journal.load().unwrap(), Loaded::Corrupt);

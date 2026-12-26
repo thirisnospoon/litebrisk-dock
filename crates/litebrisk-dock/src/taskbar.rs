@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use platform::taskbar;
 use store::{Journal, Loaded, Log, TaskbarState};
 
+use crate::wallpaper::WallpaperOwner;
 use crate::{minimizing, product};
 
 /// Keeps the taskbar hidden while the dock owns it.
@@ -119,7 +120,9 @@ pub(crate) fn run_restore() -> ExitCode {
     };
     platform::flyout::give_back();
     platform::opening::give_back();
+    platform::taskband::give_back();
     minimizing::restore(&data.animation_journal(), &log);
+    WallpaperOwner::new(&data).give_back(&log);
     if restore(&data.journal(), &log) {
         ExitCode::SUCCESS
     } else {

@@ -170,6 +170,7 @@ impl Dock {
             && self.tip_wanted() == Some(about)
         {
             self.show_tip(window, about);
+            self.expect_load_menu();
         }
     }
 
@@ -272,8 +273,16 @@ impl Dock {
                         .and_then(|item| self.marks_of(item).progress)
                         .map(marks::describe),
                 )
+                .chain(
+                    self.items
+                        .get(index)
+                        .and_then(|item| self.app_volume_line(&item.name)),
+                )
                 .collect(),
             About::Area(Hit::Corner) => vec!["Show desktop".to_owned()],
+            About::Area(hit) if self.part_at(hit) == Some(Part::Load) => {
+                self.notifications.load.describe()
+            }
             About::Area(hit) => {
                 let text = match self.part_at(hit) {
                     Some(Part::Arrow) => "Show hidden icons".to_owned(),
@@ -290,7 +299,9 @@ impl Dock {
                     Some(Part::QuickSettings) => "Quick settings".to_owned(),
                     Some(Part::Battery) => self.describe_battery().unwrap_or_default(),
                     Some(Part::Clock) => platform::clock::long_date(),
-                    Some(Part::Tray(_)) | None => self.tray_tip(hit).unwrap_or_default().to_owned(),
+                    Some(Part::Tray(_) | Part::Load) | None => {
+                        self.tray_tip(hit).unwrap_or_default().to_owned()
+                    }
                 };
                 text.lines()
                     .map(str::trim)

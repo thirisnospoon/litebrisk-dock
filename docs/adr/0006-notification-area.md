@@ -20,7 +20,8 @@ the shell process, `GetShellWindow`), so Explorer keeps the complete state at al
 - the dock only mirrors; when it exits or crashes its window is gone, programs' next calls
   reach Explorer again, and nothing is lost;
 - appbar messages (`SHAppBarMessage`, `WM_COPYDATA` with `dwData` 0) get Explorer's answer
-  through the same forwarding, except the rectangle of `ABM_QUERYPOS` and `ABM_SETPOS`.
+  through the same forwarding, except the rectangle of `ABM_QUERYPOS` and `ABM_SETPOS`;
+- `WM_COMMAND`, which `Shell.Application` posts for "Run" (401) and its like, is posted on.
   shell32 puts it in memory shared with the process that owns the first `Shell_TrayWnd`,
   which Explorer cannot read when that is the dock: it answers with success and changes
   nothing. The dock therefore sends its own two messages straight to Explorer's window, with
@@ -86,6 +87,15 @@ notes the badge, the progress and its state for each window (messages `WM_USER` 
 and passes every message on to the window that Explorer's `Shell_TrayWnd` names. Six of the
 messages carry a block of memory made for the receiver; the dock copies it into one made for
 Explorer and frees the first.
+
+Explorer's window is the first now and then, and a program that takes its badge off at such a moment
+would leave it on the dock for good. So the property of Explorer's window names the dock's window too.
+What it named before is kept in a second property of the same window, `LitebriskDockTaskband`, and put
+back on exit, by the supervisor when the dock keeps crashing, and by `--restore-taskbar`. Both
+properties go with Explorer when it restarts, and the dock sets them again.
+
+A badge is a picture of 16 pixels as a rule. When its text (`WM_USER` + 85) begins with a number, as
+"1 unread notification" does, the dock draws that number itself, which is sharp at any size.
 
 The badge shows in the corner of the app's icon and the progress as a bar over its lower edge,
 blue, orange when paused and red when it failed, with the state in words in the label. A program

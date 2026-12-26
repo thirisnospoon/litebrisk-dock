@@ -74,6 +74,7 @@ impl Dock {
         self.covered = covered;
         self.watch_switching(window);
         self.watch_menus(window);
+        self.watch_load(window);
         if !covered {
             self.dirty = true;
             self.frame(window);

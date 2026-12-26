@@ -17,6 +17,7 @@ use platform::window::{Event, Handler, Options, Window, WindowRef};
 use platform::{RectPx, minimizing, screen};
 use store::Log;
 
+use super::turning::{self, Turn};
 use crate::product;
 
 /// How far a slice goes on under the next one, in pixels on the screen: their edges are soft,
@@ -140,6 +141,25 @@ impl Genie {
         }
     }
 
+    /// Brings a window that is not minimized to the front, over a picture of what was there.
+    pub(super) fn turn(&mut self, window: WindowId, dock: WindowRef) {
+        if minimizing::is_motion_wanted() {
+            if self.overlay.is_none() {
+                self.overlay = self.make_overlay();
+            }
+            let begun = self
+                .overlay
+                .as_ref()
+                .and_then(|overlay| overlay.with(|overlay, on| overlay.turn(on, dock, window)));
+            match begun {
+                Some(Ok(true)) => return,
+                Some(Err(error)) => self.fail(&error),
+                Some(Ok(false)) | None => {}
+            }
+        }
+        turning::bring_forward(window);
+    }
+
     /// Grows a new window out of `icon`. It shows without that when the picture cannot be made.
     pub(super) fn open(&mut self, window: Concealed, style: Style, icon: RectPx, dock: WindowRef) {
         if self.overlay.is_none() {
@@ -192,6 +212,7 @@ impl Genie {
             Ok(Overlay {
                 compositor: Compositor::new(window)?,
                 flights: Vec::new(),
+                turn: None,
                 origin: (0, 0),
                 pace: Pace::default(),
                 clock: FrameClock::default(),
@@ -208,13 +229,16 @@ impl Genie {
         };
         match overlay.with(Overlay::frame) {
             Some(Ok(drew)) => {
-                if let Some(pace) = overlay.with(|overlay, _| overlay.take_pace()).flatten() {
-                    self.log.info(format_args!(
-                        "minimize animation: {} frames, {} late, the longest work {:.1} ms",
-                        pace.frames,
-                        pace.late,
-                        pace.longest.as_secs_f32() * 1000.0
-                    ));
+                if overlay.with(|overlay, _| overlay.is_idle()).unwrap_or(true) {
+                    let pace = overlay.with(|overlay, _| overlay.pace).unwrap_or_default();
+                    if pace.frames > 0 {
+                        self.log.info(format_args!(
+                            "window animation: {} frames, {} late, the longest work {:.1} ms",
+                            pace.frames,
+                            pace.late,
+                            pace.longest.as_secs_f32() * 1000.0
+                        ));
+                    }
                     self.overlay = None;
                     platform::memory::give_back_freed();
                 }
@@ -297,6 +321,7 @@ struct Pace {
 struct Overlay {
     compositor: Compositor,
     flights: Vec<Flight>,
+    turn: Option<Turn>,
     /// The window's corner on the screen.
     origin: (i32, i32),
     clock: FrameClock,
@@ -403,21 +428,52 @@ impl Overlay {
     }
 
     fn add(&mut self, on: WindowRef, dock: WindowRef, flight: Flight) -> platform::Result<()> {
-        if self.flights.is_empty() {
-            let bounds = all_monitors()?;
-            self.origin = (bounds.left, bounds.top);
-            on.set_bounds(bounds)?;
-            on.place_behind(dock)?;
-            self.clock.reset();
-        }
+        self.prepare(on, dock)?;
         self.flights.push(flight);
         self.show()?;
         on.set_visible(true);
         Ok(())
     }
 
+    /// Covers all monitors when the first window is about to move.
+    fn prepare(&mut self, on: WindowRef, dock: WindowRef) -> platform::Result<()> {
+        if self.is_idle() {
+            let bounds = all_monitors()?;
+            self.origin = (bounds.left, bounds.top);
+            on.set_bounds(bounds)?;
+            on.place_behind(dock)?;
+            self.clock.reset();
+        }
+        Ok(())
+    }
+
+    /// False when the window should simply come forward.
+    fn turn(&mut self, on: WindowRef, dock: WindowRef, window: WindowId) -> platform::Result<bool> {
+        if self
+            .turn
+            .as_ref()
+            .is_some_and(|turn| turn.window() == window)
+        {
+            return Ok(true);
+        }
+        // The one before is in front by now, or not wanted there any more.
+        self.turn = None;
+        self.prepare(on, dock)?;
+        let monitors: Vec<RectPx> = Monitor::all()?.iter().map(|one| one.bounds).collect();
+        self.turn = Turn::new(&self.compositor, on, window, self.origin, &monitors)?;
+        self.compositor.commit()?;
+        if self.turn.is_some() {
+            on.set_visible(true);
+        }
+        Ok(self.turn.is_some())
+    }
+
+    fn is_idle(&self) -> bool {
+        self.flights.is_empty() && self.turn.is_none()
+    }
+
     fn frame(&mut self, on: WindowRef) -> platform::Result<bool> {
-        if self.flights.is_empty() {
+        if self.is_idle() {
             return Ok(false);
         }
         let (next, period) = self.compositor.next_frame()?;
@@ -435,8 +491,12 @@ impl Overlay {
                 flight.land(copy.ok());
             }
         }
+        if let Some(turn) = &mut self.turn {
+            turn.advance(step);
+        }
+        self.turn.take_if(|turn| turn.is_over());
         self.flights.retain(|flight| !flight.is_over());
-        if self.flights.is_empty() {
+        if self.is_idle() {
             on.set_visible(false);
             return Ok(false);
         }
@@ -445,20 +505,19 @@ impl Overlay {
         Ok(true)
     }
 
-    /// How the frames came, once every window has arrived.
-    fn take_pace(&mut self) -> Option<Pace> {
-        (self.flights.is_empty() && self.pace.frames > 0).then(|| std::mem::take(&mut self.pace))
-    }
-
     fn show(&self) -> platform::Result<()> {
         self.flights
             .iter()
             .try_for_each(|flight| flight.show(self.origin))?;
+        self.turn.as_ref().map_or(Ok(()), Turn::show)?;
         self.compositor.commit()
     }
 
     /// Leaves every window where it was going.
     fn finish(&mut self) {
+        if let Some(mut turn) = self.turn.take() {
+            turn.bring();
+        }
         for flight in self.flights.drain(..) {
             match flight.way {
                 Way::In if flight.minimize => apps::minimize(flight.window),
@@ -773,5 +832,58 @@ mod tests {
             let name = folder.join(format!("{at:04}_{}x{}.raw", shot.width, shot.height));
             std::fs::write(name, shot.data).unwrap();
         }
+    }
+
+    /// Starts the program in `PROGRAM` twice, turns back to the first window, and writes what the
+    /// screen shows to the folder in `SHOTS`.
+    #[test]
+    #[ignore = "starts a program twice and shows its windows for some seconds"]
+    fn turn_to_a_window() {
+        let folder = std::path::PathBuf::from(std::env::var_os("SHOTS").unwrap());
+        let program = std::env::var_os("PROGRAM").unwrap();
+        let mut genie = Genie::new(Rc::new(Log::open(&folder, "test")));
+        let options = Options {
+            class: product::DOCK_CLASS,
+            title: "",
+            topmost: true,
+            tool: true,
+            no_activate: true,
+            composited: true,
+            click_through: true,
+        };
+        let dock = Window::create(options, |_| Ok(Ears(None, Vec::new()))).unwrap();
+        let mut children = Vec::new();
+        let mut windows = Vec::new();
+        for _ in 0..2 {
+            children.push(std::process::Command::new(&program).spawn().unwrap());
+            std::thread::sleep(Duration::from_millis(900));
+            windows.push(apps::foreground().unwrap());
+        }
+        assert_ne!(windows[0], windows[1]);
+        let place = apps::bounds(windows[0]).unwrap();
+        let began = Instant::now();
+        genie.turn(windows[0], dock.as_ref());
+        println!("begun in {:?}", began.elapsed());
+        let mut front = None;
+        let mut shots = Vec::new();
+        while began.elapsed() < Duration::from_millis(700) {
+            event_loop::pump();
+            genie.frame();
+            if front.is_none() && apps::foreground() == Some(windows[0]) {
+                front = Some(began.elapsed());
+            }
+            shots.push((began.elapsed().as_millis(), screen::copy(place).unwrap()));
+            event_loop::wait_for_frame(Duration::from_millis(20));
+        }
+        println!("in front after {front:?}");
+        for child in &mut children {
+            let _ = child.kill();
+            child.wait().unwrap();
+        }
+        for (at, shot) in shots {
+            let name = folder.join(format!("{at:04}_{}x{}.raw", shot.width, shot.height));
+            std::fs::write(name, shot.data).unwrap();
+        }
+        assert!(front.is_some());
     }
 }

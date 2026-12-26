@@ -2,6 +2,7 @@
 
 use domain::genie::Style;
 use platform::apps::{self, WindowId};
+use platform::captions::CaptionWatch;
 use platform::minimizing::MinimizeWatch;
 use platform::window::WindowRef;
 use platform::{PointPx, RectPx};
@@ -9,6 +10,7 @@ use store::settings::MinimizeAnimation;
 
 use super::Dock;
 use crate::dock::genie::Motion;
+use crate::dock::turning::bring_forward;
 
 impl Dock {
     /// Begins or ceases to animate windows itself, as the settings say. The main dock does it
@@ -18,6 +20,7 @@ impl Dock {
             return;
         };
         if self.minimize_style().is_none() {
+            self.captions = None;
             if self.minimizing.take().is_some() {
                 animation.restore(&self.log);
             }
@@ -27,6 +30,11 @@ impl Dock {
                 .ok();
             if self.minimizing.is_none() {
                 animation.restore(&self.log);
+            } else if animation.was_on() {
+                // Without it windows are maximized at once.
+                self.captions = CaptionWatch::new()
+                    .inspect_err(|error| self.log.warn(format_args!("{error}")))
+                    .ok();
             }
         }
     }
@@ -75,9 +83,35 @@ impl Dock {
     pub(super) fn bring(&mut self, window: WindowId) {
         if self.minimize_style().is_some() && apps::is_minimized(window) {
             self.motions.push(Motion::Restore(window));
+        } else if self.turns_softly(window) {
+            self.turned = Some(window);
         } else {
             apps::activate(window);
         }
+    }
+
+    /// Brings the window chosen with a short Alt+Tab to the front. A minimized one simply
+    /// appears, as from the switcher's pictures.
+    pub(crate) fn turn_to(&mut self, window: WindowId) {
+        if self.turns_softly(window) {
+            self.turned = Some(window);
+        } else {
+            bring_forward(window);
+        }
+    }
+
+    fn turns_softly(&self, window: WindowId) -> bool {
+        self.settings.switch_animation && !apps::is_minimized(window)
+    }
+
+    pub(crate) fn take_turned(&mut self) -> Option<WindowId> {
+        self.turned.take()
+    }
+
+    pub(super) fn toggle_switch_animation(&mut self) {
+        self.settings.switch_animation = !self.settings.switch_animation;
+        self.save_settings();
+        self.show_panel();
     }
 
     pub(crate) fn take_motions(&mut self) -> Vec<Motion> {

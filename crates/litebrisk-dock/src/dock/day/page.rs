@@ -7,12 +7,13 @@ use store::settings::Town;
 use weather::{Forecast, Place, Sky};
 
 use super::agenda::{Known, MOST_CALENDARS, Planned, SHOWN_DAYS};
+use super::notices::Notices;
 use crate::dock::style;
 
 pub(super) const WIDTH: f32 = 328.0;
-const PAD: f32 = 16.0;
-const INSIDE: f32 = WIDTH - 2.0 * PAD;
-const HEADER: f32 = 52.0;
+pub(super) const PAD: f32 = 16.0;
+pub(super) const INSIDE: f32 = WIDTH - 2.0 * PAD;
+pub(super) const HEADER: f32 = 52.0;
 const WEATHER: f32 = 46.0;
 const MONTH: f32 = 36.0;
 const NAMES: f32 = 24.0;
@@ -22,16 +23,23 @@ const DOT: f32 = 4.0;
 const EVENT: f32 = 38.0;
 /// How many events are shown at once.
 const EVENTS: usize = 4;
-const FOOTER: f32 = 44.0;
-const BUTTON: f32 = 28.0;
-const ROW: f32 = 34.0;
+pub(super) const FOOTER: f32 = 44.0;
+pub(super) const BUTTON: f32 = 28.0;
+pub(super) const ROW: f32 = 34.0;
 const LINE: f32 = 17.0;
 
-const TITLE: (f32, u16) = (15.0, 600);
-const STRONG: (f32, u16) = (13.0, 600);
-const BODY: (f32, u16) = (13.0, 400);
-const SMALL: (f32, u16) = (11.5, 400);
+pub(super) const TITLE: (f32, u16) = (15.0, 600);
+pub(super) const STRONG: (f32, u16) = (13.0, 600);
+pub(super) const BODY: (f32, u16) = (13.0, 400);
+pub(super) const SMALL: (f32, u16) = (11.5, 400);
 const DEGREES: (f32, u16) = (20.0, 600);
+
+const WEATHER_SITE: &str = "https://open-meteo.com/";
+const GOOGLE: &str = "https://calendar.google.com/calendar/r/settings";
+const OUTLOOK: &str = "https://outlook.live.com/calendar/0/options/calendar/SharedCalendars";
+
+/// How many letters of `SMALL` surely fit on a line.
+const LETTERS: usize = 50;
 
 const EMOJI_FONT: &str = "Segoe UI Emoji";
 const NEXT_GLYPH: &str = "\u{E76C}";
@@ -58,9 +66,17 @@ pub(super) enum Target {
     Turn(i32),
     /// The next events of the day.
     More,
+    /// Shows the notifications.
     Notifications,
-    /// The site the weather is from.
-    Source,
+    /// The next ones of them.
+    MoreNotices,
+    /// Opens the program a notification is from.
+    Open(u32),
+    Dismiss(Vec<u32>),
+    /// Opens Windows' own list.
+    WindowsList,
+    /// Opens this site: where the weather is from, or the settings of calendars.
+    Site(&'static str),
     Settings,
     Back,
     AddCopied,
@@ -116,6 +132,8 @@ pub(super) struct Model {
     pub(super) town: Option<Town>,
     pub(super) forecast: Option<Forecast>,
     pub(super) settings: bool,
+    /// The notifications, while they are shown instead of the month.
+    pub(super) notices: Option<Notices>,
     /// The town being typed, and the answers to it.
     pub(super) typed: String,
     pub(super) found: Vec<Place>,
@@ -146,6 +164,8 @@ impl Model {
     pub(super) fn page(&self) -> Page {
         if self.settings {
             self.settings_page()
+        } else if let Some(notices) = &self.notices {
+            notices.page()
         } else {
             self.month_page()
         }
@@ -238,7 +258,7 @@ impl Model {
             );
             page.target(
                 rect(WIDTH - PAD - 142.0, top + 7.0, 150.0, 30.0),
-                Target::Source,
+                Target::Site(WEATHER_SITE),
             );
         }
         page.height = top + FOOTER;
@@ -494,36 +514,41 @@ impl Model {
             top += ROW;
         }
         if self.calendars.len() < MOST_CALENDARS {
-            let button = rect(PAD, top + 4.0, INSIDE, ROW);
-            page.pieces.push(Piece::Fill(
-                button,
-                style::HIGHLIGHT_RADIUS,
-                style::BUTTON_FILL,
-            ));
-            let at = (WIDTH / 2.0, top + 4.0 + ROW / 2.0);
-            page.put(
-                "Add the copied address".into(),
-                BODY,
-                at,
-                Side::Middle,
-                style::TEXT_COLOR,
+            page.text(
+                "1. Open the settings of your calendars".into(),
+                SMALL,
+                PAD,
+                top + LINE / 2.0,
+                style::DAY_COLOR,
             );
-            page.target(button, Target::AddCopied);
-            top += ROW + 14.0;
+            top += LINE + 5.0;
+            let half = (INSIDE - 8.0) / 2.0;
+            let google = rect(PAD, top, half, ROW);
+            page.wide_button(google, "Google Calendar", Target::Site(GOOGLE));
+            let outlook = rect(PAD + half + 8.0, top, half, ROW);
+            page.wide_button(outlook, "Outlook", Target::Site(OUTLOOK));
+            top += ROW + 10.0;
             for line in [
-                "Copy the calendar's iCal address first. In Google Calendar:",
-                "Settings, your calendar, “Secret address in iCal format”.",
-                "In Outlook: Settings, Shared calendars, publish, ICS.",
+                "2. Google: choose the calendar on the left and copy",
+                "    its “Secret address in iCal format”.",
+                "    Outlook: publish the calendar and copy the ICS link.",
+                "3. Come back here and add it",
             ] {
                 page.text(line.into(), SMALL, PAD, top + LINE / 2.0, style::DAY_COLOR);
                 top += LINE;
             }
+            top += 5.0;
+            let add = rect(PAD, top, INSIDE, ROW);
+            page.wide_button(add, "Add the copied address", Target::AddCopied);
+            top += ROW;
         }
         if let Some((words, problem)) = &self.note {
             let color = if *problem { PROBLEM } else { style::TEXT_COLOR };
             top += 6.0;
-            page.text(words.clone(), SMALL, PAD, top + LINE / 2.0, color);
-            top += LINE;
+            for line in lines(words) {
+                page.text(line, SMALL, PAD, top + LINE / 2.0, color);
+                top += LINE;
+            }
         }
         top += 12.0;
         page.line(top);
@@ -580,21 +605,35 @@ impl Model {
 }
 
 impl Page {
-    fn text(&mut self, words: String, look: (f32, u16), left: f32, middle: f32, color: Color) {
+    pub(super) fn text(
+        &mut self,
+        words: String,
+        look: (f32, u16),
+        left: f32,
+        middle: f32,
+        color: Color,
+    ) {
         let most = WIDTH - PAD - left;
         self.pieces
             .push(text(words, look, (left, middle), Side::Left, most, color));
     }
 
-    fn put(&mut self, words: String, look: (f32, u16), at: (f32, f32), side: Side, color: Color) {
+    pub(super) fn put(
+        &mut self,
+        words: String,
+        look: (f32, u16),
+        at: (f32, f32),
+        side: Side,
+        color: Color,
+    ) {
         self.pieces.push(text(words, look, at, side, INSIDE, color));
     }
 
-    fn target(&mut self, place: RectF, target: Target) {
+    pub(super) fn target(&mut self, place: RectF, target: Target) {
         self.targets.push((place, target));
     }
 
-    fn button(&mut self, left: f32, top: f32, glyph: &str, target: Target) {
+    pub(super) fn button(&mut self, left: f32, top: f32, glyph: &str, target: Target) {
         self.pieces.push(Piece::Text {
             text: glyph.into(),
             font: style::ICON_FONT,
@@ -608,13 +647,27 @@ impl Page {
         self.target(rect(left, top, BUTTON, BUTTON), target);
     }
 
-    fn line(&mut self, top: f32) {
+    pub(super) fn wide_button(&mut self, place: RectF, words: &str, target: Target) {
+        self.pieces.push(Piece::Fill(
+            place,
+            style::HIGHLIGHT_RADIUS,
+            style::BUTTON_FILL,
+        ));
+        let middle = (
+            (place.left + place.right) / 2.0,
+            (place.top + place.bottom) / 2.0,
+        );
+        self.put(words.into(), BODY, middle, Side::Middle, style::TEXT_COLOR);
+        self.target(place, target);
+    }
+
+    pub(super) fn line(&mut self, top: f32) {
         self.pieces
             .push(Piece::Fill(rect(PAD, top, INSIDE, 1.0), 0.0, LINE_FILL));
     }
 }
 
-fn text(
+pub(super) fn text(
     text: String,
     (size, weight): (f32, u16),
     at: (f32, f32),
@@ -634,7 +687,7 @@ fn text(
     }
 }
 
-fn rect(left: f32, top: f32, width: f32, height: f32) -> RectF {
+pub(super) fn rect(left: f32, top: f32, width: f32, height: f32) -> RectF {
     RectF {
         left,
         top,
@@ -645,6 +698,21 @@ fn rect(left: f32, top: f32, width: f32, height: f32) -> RectF {
 
 fn color_of(calendar: usize) -> Color {
     COLORS[calendar % COLORS.len()]
+}
+
+/// Breaks a sentence between words into lines that fit.
+fn lines(words: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in words.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= LETTERS => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines
 }
 
 /// Whole degrees; never "-0".
@@ -713,6 +781,7 @@ mod tests {
             town: None,
             forecast: None,
             settings: false,
+            notices: None,
             typed: String::new(),
             found: Vec::new(),
             note: None,
@@ -782,6 +851,15 @@ mod tests {
         // On a 1080p screen at 150 % there are 720, less the dock.
         model.settings = false;
         assert!(model.page().height < 620.0);
+    }
+
+    #[test]
+    fn a_long_note_is_broken_between_words() {
+        let note = "What is copied is not a calendar's address. Copy the other one first";
+        let broken = lines(note);
+        assert_eq!(broken.len(), 2);
+        assert_eq!(broken.join(" "), note);
+        assert!(lines("").is_empty());
     }
 
     #[test]

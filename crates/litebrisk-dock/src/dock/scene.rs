@@ -14,15 +14,16 @@ use platform::compose::{Canvas, Color, Compositor, Image, Layer, Paint, RectF, T
 use platform::live_layer::LiveLayer;
 use platform::shell::Pixels;
 use platform::taskband::{Marks, ProgressState};
-use platform::text::Text;
+use platform::text::{Font, Fonts, Text};
 use platform::window::WindowRef;
 
 use super::draw::{draw_background, rounded};
 use super::geometry::Geometry;
-use super::menu::{self, Row};
-use super::options::{self, Control};
+use super::menu::{self, Reading, Row};
+use super::options::{self, Control, Pictures};
 use super::panel::{Grid, Part, Slot};
 use super::previews::{self, Card};
+use super::status::{LoadBars, Supply};
 use super::style;
 use super::unfold::{self, Look};
 
@@ -51,6 +52,10 @@ pub(crate) struct Scene {
     /// Holds the tiles, so they can be replaced together when the items change.
     items: Layer,
     tiles: Vec<Tile>,
+    /// The edge of an icon the pointer is away from, in pixels.
+    rest: f32,
+    /// The edge of the icon under the pointer.
+    full: f32,
     dot: Image,
     /// The line before an icon set apart.
     divider: Layer,
@@ -109,6 +114,8 @@ pub(crate) struct PanelLook<'a> {
     pub(crate) sound: &'a SignLook,
     pub(crate) quick_settings: &'a Text,
     pub(crate) update: &'a Text,
+    /// None when it does not show.
+    pub(crate) load: Option<LoadBars>,
     /// None without a battery.
     pub(crate) battery: Option<&'a BatteryLook>,
     /// The keyboard layout's name, when known.
@@ -175,6 +182,13 @@ pub(crate) enum OptionState<'a> {
     /// The names to choose from, left to right, and the place of the chosen one, between two
     /// while it changes.
     Choice(&'a [Text], f32),
+    /// Pictures to choose from, side by side in one, the name of the chosen one and its place.
+    Pictures {
+        strip: &'a Pixels,
+        name: &'a Text,
+        chosen: usize,
+        pictures: Pictures,
+    },
     /// The arrow that says which way a group folds.
     Group(&'a Text),
 }
@@ -251,7 +265,7 @@ pub(crate) struct MenuLook<'a> {
     pub(crate) rows: &'a [Row],
     /// Each row's label.
     pub(crate) labels: &'a [Text],
-    /// Each level's value.
+    /// The value of each level and reading.
     pub(crate) values: &'a [Option<Text>],
     pub(crate) check: &'a Text,
     /// For the button beside the volume.
@@ -278,7 +292,24 @@ struct Tile {
     attention: bool,
     /// Over the icon, in the pixels of its image, so they grow with it.
     over: Layer,
+    count: Option<Count>,
     marks: Marks,
+}
+
+/// The number of a badge. A picture scaled up blurs, so there is one for the icon at rest and one
+/// for the largest it gets, which also serves the sizes between.
+struct Count {
+    layer: Layer,
+    rest: Number,
+    full: Number,
+    shows_full: Cell<bool>,
+}
+
+struct Number {
+    image: Image,
+    width: f32,
+    /// The edge of the icon it is drawn for.
+    icon: f32,
 }
 
 /// The items that are not shown as they are in the row.
@@ -341,6 +372,8 @@ impl Scene {
             ghost_size: 0.0,
             items,
             tiles: Vec::new(),
+            rest: 0.0,
+            full: 0.0,
             dot,
             divider,
             bar,
@@ -384,10 +417,15 @@ impl Scene {
             geometry.dot / 2.0,
             style::ATTENTION_COLOR,
         )?;
-        for tile in &self.tiles {
+        self.rest = (geometry.metrics.icon * geometry.scale).round();
+        self.full = (geometry.metrics.icon * geometry.metrics.max_scale * geometry.scale).round();
+        let mut tiles = std::mem::take(&mut self.tiles);
+        let drawn = tiles.iter_mut().try_for_each(|tile| {
             tile.dot.set_image(Some(self.mark(tile.attention)))?;
-        }
-        Ok(())
+            self.draw_marks(tile)
+        });
+        self.tiles = tiles;
+        drawn
     }
 
     fn mark(&self, attention: bool) -> &Image {
@@ -428,6 +466,7 @@ impl Scene {
                 presence: item.presence,
                 attention: item.attention,
                 over,
+                count: None,
                 marks: Marks::default(),
             };
             if let Some(pixels) = item.icon {
@@ -465,8 +504,9 @@ impl Scene {
     }
 
     /// The badge in the icon's top right corner, the progress along its bottom.
-    fn draw_marks(&self, tile: &Tile) -> platform::Result<()> {
+    fn draw_marks(&self, tile: &mut Tile) -> platform::Result<()> {
         tile.over.clear()?;
+        tile.count = None;
         if tile.edge <= 0.0 {
             return Ok(());
         }
@@ -494,14 +534,94 @@ impl Scene {
             let bar = rounded(&self.compositor, length, height, height / 2.0, color)?;
             self.place(&tile.over, &bar, x, y)?;
         }
-        if let Some(badge) = &tile.marks.badge {
+        if let Some(count) = tile.marks.count {
+            tile.count = Some(self.draw_count(count, &tile.over)?);
+        } else if let Some(badge) = &tile.marks.badge {
             let size = (tile.edge * style::APP_BADGE).round() as u32;
             let image = self
                 .compositor
-                .image_from_pixels(&badge.pixels(size)?, size, size)?;
+                .image_from_pixels(&badge.own_pixels()?, size, size)?;
             self.place(&tile.over, &image, tile.edge - size as f32, 0.0)?;
         }
         Ok(())
+    }
+
+    fn draw_count(&self, count: u32, over: &Layer) -> platform::Result<Count> {
+        let words = if count > style::MOST_COUNTED {
+            format!("{}+", style::MOST_COUNTED)
+        } else {
+            count.to_string()
+        };
+        let rest = self.draw_number(&words, self.rest)?;
+        let full = self.draw_number(&words, self.full)?;
+        let layer = self.compositor.create_layer()?;
+        layer.set_image(Some(&rest.image))?;
+        over.add(&layer)?;
+        Ok(Count {
+            layer,
+            rest,
+            full,
+            shows_full: Cell::new(false),
+        })
+    }
+
+    fn draw_number(&self, words: &str, icon: f32) -> platform::Result<Number> {
+        let font = Font {
+            family: style::TEXT_FONT,
+            size: icon * style::COUNT_TEXT,
+            weight: 700,
+        };
+        let text = Fonts::new()?.layout(words, font)?;
+        let height = (icon * style::COUNT_HEIGHT).round().max(1.0);
+        let width = (text.width + height * 0.6).round().max(height);
+        let mut drawn = Ok(());
+        let image = self
+            .compositor
+            .create_image(width as u32, height as u32, |canvas| {
+                let whole = RectF {
+                    left: 0.0,
+                    top: 0.0,
+                    right: width,
+                    bottom: height,
+                };
+                drawn = canvas
+                    .fill_round_rect(whole, height / 2.0, Paint::Solid(style::COUNT_COLOR))
+                    .and_then(|()| {
+                        let (x, y) = ((width - text.width) / 2.0, (height - text.height) / 2.0);
+                        canvas.draw_text(&text, x, y.round(), style::TEXT_COLOR)
+                    });
+            })?;
+        drawn?;
+        Ok(Number { image, width, icon })
+    }
+
+    /// Puts the number in the upper right corner of an icon whose image shows `size` pixels large
+    /// with its corner at `at`. At the sizes it is drawn for it is on whole pixels and not scaled.
+    fn place_count(&self, tile: &Tile, size: f32, at: (f32, f32)) -> platform::Result<()> {
+        let Some(count) = &tile.count else {
+            return Ok(());
+        };
+        let grows = size >= self.rest + 0.5;
+        let number = if grows { &count.full } else { &count.rest };
+        if count.shows_full.replace(grows) != grows {
+            count.layer.set_image(Some(&number.image))?;
+        }
+        let exact = (size - number.icon).abs() < 0.5;
+        let grown = if exact { 1.0 } else { size / number.icon };
+        let out = size * style::COUNT_OUT;
+        let mut left = at.0 + size + out - number.width * grown;
+        let mut top = at.1 - out;
+        if exact {
+            (left, top) = (left.round(), top.round());
+        }
+        // In the pixels of the icon's image, which are scaled with it.
+        let scale = size / tile.edge;
+        count.layer.set_transform(Transform {
+            scale_x: grown / scale,
+            scale_y: grown / scale,
+            x: (left - at.0) / scale,
+            y: (top - at.1) / scale,
+        })
     }
 
     fn show_icon(&self, tile: &mut Tile, pixels: &Pixels) -> platform::Result<()> {
@@ -575,6 +695,8 @@ impl Scene {
                 x: center - size / 2.0,
                 y: geometry.baseline - size - lift,
             })?;
+            let corner = (center - size / 2.0, geometry.baseline - size - lift);
+            self.place_count(tile, size, corner)?;
             tile.icon.set_opacity(if marked.landing == Some(index) {
                 0.0
             } else if marked.pressed == Some(index) {
@@ -647,6 +769,10 @@ impl Scene {
                     Some(battery) => self.battery_image(battery, geometry.scale)?,
                     None => continue,
                 },
+                Part::Load => match look.load {
+                    Some(bars) => self.load_image(bars, geometry.scale)?,
+                    None => continue,
+                },
                 Part::Language => match look.language {
                     Some(name) => self.text_image(&[(name, style::TEXT_COLOR)])?,
                     None => continue,
@@ -675,6 +801,50 @@ impl Scene {
         let image = self
             .compositor
             .create_image(width, height, |canvas| drawn = shape.draw(canvas, look))?;
+        drawn.map(|()| image)
+    }
+
+    /// The processors on the left, the memory on the right, filled from the bottom.
+    fn load_image(&self, bars: LoadBars, scale: f32) -> platform::Result<Image> {
+        let px = |dips: f32| (dips * scale).round();
+        let (width, height) = (px(style::LOAD_BAR.0), px(style::LOAD_BAR.1));
+        let step = width + px(style::LOAD_GAP);
+        let mut drawn = Ok(());
+        let image =
+            self.compositor
+                .create_image((step + width) as u32, height as u32, |canvas| {
+                    drawn = [bars.cpu, bars.memory]
+                        .into_iter()
+                        .enumerate()
+                        .try_for_each(|(index, steps)| {
+                            let left = index as f32 * step;
+                            let bar = RectF {
+                                left,
+                                top: 0.0,
+                                right: left + width,
+                                bottom: height,
+                            };
+                            let radius = width / 2.0;
+                            canvas.fill_round_rect(
+                                bar,
+                                radius,
+                                Paint::Solid(style::FAINT_COLOR),
+                            )?;
+                            let part = f32::from(steps) / f32::from(style::LOAD_STEPS);
+                            let filled = RectF {
+                                top: (height * (1.0 - part)).round(),
+                                ..bar
+                            };
+                            let color = if steps >= style::LOAD_FULL {
+                                style::battery_fill(Supply::Low)
+                            } else {
+                                style::TEXT_COLOR
+                            };
+                            canvas.clipped(filled, |canvas| {
+                                canvas.fill_round_rect(bar, radius, Paint::Solid(color))
+                            })
+                        });
+                })?;
         drawn.map(|()| image)
     }
 
@@ -891,6 +1061,31 @@ impl Scene {
                     switch.place(chosen)?;
                     self.switches.push((row.control, switch));
                 }
+                OptionState::Pictures {
+                    strip,
+                    name,
+                    chosen,
+                    pictures,
+                } => {
+                    let line = (top + options::LABEL_LINE / 2.0) * scale;
+                    self.place(&layer, &label, left, line - label.height() as f32 / 2.0)?;
+                    let name = self.text_image(&[(name, style::DAY_COLOR)])?;
+                    self.place(
+                        &layer,
+                        &name,
+                        right - name.width() as f32,
+                        line - name.height() as f32 / 2.0,
+                    )?;
+                    let line = (top + options::LABEL_LINE) * scale;
+                    let count = row.control.choices().len();
+                    self.draw_pictures(
+                        &layer,
+                        (left, right, line),
+                        (strip, count, chosen),
+                        pictures,
+                        scale,
+                    )?;
+                }
                 OptionState::Group(arrow) => {
                     let middle = (top + bottom) / 2.0 * scale;
                     self.place(&layer, &label, left, middle - label.height() as f32 / 2.0)?;
@@ -962,6 +1157,80 @@ impl Scene {
             at,
             size: (each, height),
         })
+    }
+
+    /// The `count` pictures of `strip` with round corners in lines between `left` and `right`,
+    /// from `top` on, and a ring around the chosen one.
+    fn draw_pictures(
+        &self,
+        parent: &Layer,
+        (left, right, top): (f32, f32, f32),
+        (strip, count, chosen): (&Pixels, usize, usize),
+        pictures: Pictures,
+        scale: f32,
+    ) -> platform::Result<()> {
+        let gap = options::PICTURE_GAP * scale;
+        let step = (right - left) / pictures.across as f32;
+        let (width, height) = ((step - gap).round(), (pictures.height() * scale).round());
+        let place = |index: usize| {
+            let column = (index % pictures.across) as f32;
+            let line = (index / pictures.across) as f32;
+            (
+                (left + gap / 2.0 + step * column).round(),
+                (top + gap / 2.0 + (height + gap) * line).round(),
+            )
+        };
+        let all = self.compositor.image_from_pixels(
+            strip,
+            (width * count as f32) as u32,
+            height as u32,
+        )?;
+        for index in 0..count {
+            // The whole strip, of which the clip leaves one picture.
+            let from = width * index as f32;
+            let (x, y) = place(index);
+            let picture = self.compositor.create_layer()?;
+            picture.set_image(Some(&all))?;
+            picture.set_transform(Transform::translate(x - from, y))?;
+            let one = RectF {
+                left: from,
+                top: 0.0,
+                right: from + width,
+                bottom: height,
+            };
+            self.compositor
+                .clip_round(&picture, one, style::PICTURE_RADIUS * scale)?;
+            parent.add(&picture)?;
+        }
+        let line = (style::PICTURE_RING * scale).round().max(1.0);
+        // Outside the picture, with a hairline of the background between them.
+        let out = line + scale.round().max(1.0);
+        let (ring_width, ring_height) = (width + 2.0 * out, height + 2.0 * out);
+        let mut drawn = Ok(());
+        let image =
+            self.compositor
+                .create_image(ring_width as u32, ring_height as u32, |canvas| {
+                    let half = line / 2.0;
+                    let rect = RectF {
+                        left: half,
+                        top: half,
+                        right: ring_width - half,
+                        bottom: ring_height - half,
+                    };
+                    let radius = style::PICTURE_RADIUS * scale + out - half;
+                    drawn = canvas.stroke_round_rect(
+                        rect,
+                        radius,
+                        line,
+                        Paint::Solid(style::VALUE_FILL),
+                    );
+                })?;
+        drawn?;
+        let ring = self.compositor.create_layer()?;
+        ring.set_image(Some(&image))?;
+        let (x, y) = place(chosen);
+        ring.set_transform(Transform::translate(x - out, y - out))?;
+        parent.add(&ring)
     }
 
     /// A track from `left` to `right` centred on `y`, filled up to `fraction`, with its knob.
@@ -1109,6 +1378,11 @@ impl Scene {
                 }
                 continue;
             }
+            if let Some(reading) = &row.reading {
+                let value = look.values[index].as_ref();
+                self.draw_reading(parent, look, index, (reading, label, value), scale)?;
+                continue;
+            }
             if row.checked {
                 let check = self.text_image(&[(look.check, style::TEXT_COLOR)])?;
                 self.place(
@@ -1132,6 +1406,86 @@ impl Scene {
             )?;
         }
         Ok(())
+    }
+
+    fn draw_reading(
+        &self,
+        parent: &Layer,
+        look: &MenuLook<'_>,
+        index: usize,
+        (reading, label, value): (&Reading, &Text, Option<&Text>),
+        scale: f32,
+    ) -> platform::Result<()> {
+        let (left, right) = menu::track(look.rows, index, look.size.0);
+        let (left, right) = (left * scale, right * scale);
+        let line = if let Some(percent) = reading.percent {
+            let (line, bar) = menu::level_lines(look.rows, index);
+            self.draw_bar(parent, (left, right), bar * scale, percent, scale)?;
+            line * scale
+        } else {
+            let (top, bottom) = menu::span(look.rows, index);
+            (top + bottom) / 2.0 * scale
+        };
+        if let Some(icon) = &reading.icon {
+            let edge = (menu::READING_ICON * scale).round();
+            let icon = self
+                .compositor
+                .image_from_pixels(icon, edge as u32, edge as u32)?;
+            self.place(parent, &icon, left, line - edge / 2.0)?;
+        }
+        let label = self.text_image(&[(label, style::TEXT_COLOR)])?;
+        let x = menu::reading_label(look.rows, index) * scale;
+        self.place(parent, &label, x, line - label.height() as f32 / 2.0)?;
+        if let Some(value) = value {
+            let value = self.text_image(&[(value, style::DAY_COLOR)])?;
+            let x = right - value.width() as f32;
+            self.place(parent, &value, x, line - value.height() as f32 / 2.0)?;
+        }
+        Ok(())
+    }
+
+    /// A bar between two ends centred on `y`, filled up to `percent`.
+    fn draw_bar(
+        &self,
+        parent: &Layer,
+        (left, right): (f32, f32),
+        y: f32,
+        percent: u8,
+        scale: f32,
+    ) -> platform::Result<()> {
+        let height = (style::READING_BAR * scale).round().max(2.0);
+        let width = (right - left).round();
+        let part = f32::from(percent.min(100)) / 100.0;
+        let whole = RectF {
+            left: 0.0,
+            top: 0.0,
+            right: width,
+            bottom: height,
+        };
+        let filled = RectF {
+            right: (width * part).round(),
+            ..whole
+        };
+        let color = if part * f32::from(style::LOAD_STEPS) >= f32::from(style::LOAD_FULL) {
+            style::battery_fill(Supply::Low)
+        } else {
+            style::VALUE_FILL
+        };
+        let radius = height / 2.0;
+        let mut drawn = Ok(());
+        let bar = self
+            .compositor
+            .create_image(width as u32, height as u32, |canvas| {
+                drawn = canvas
+                    .fill_round_rect(whole, radius, Paint::Solid(style::TRACK_FILL))
+                    .and_then(|()| {
+                        canvas.clipped(filled, |canvas| {
+                            canvas.fill_round_rect(whole, radius, Paint::Solid(color))
+                        })
+                    });
+            })?;
+        drawn?;
+        self.place(parent, &bar, left, y - height / 2.0)
     }
 
     /// Draws the button that turns the sound off, filled while it is off.

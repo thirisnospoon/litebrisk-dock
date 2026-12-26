@@ -37,14 +37,15 @@ const LONGEST_PATH: u32 = 32_768;
 /// What another program's drag does over the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dragged {
-    /// Files are at this point, in client pixels.
+    /// It is at this point, in client pixels. It may hold something other than files, which
+    /// cannot be dropped here but may be on the way to a window.
     Over(PointPx),
-    /// They left, or the drag was cancelled.
+    /// It left, or the drag was cancelled.
     Left,
     Dropped(Vec<String>),
 }
 
-/// Has a window told of files dragged over it, as
+/// Has a window told of what is dragged over it, as
 /// [`Event::FilesDragged`](crate::window::Event::FilesDragged). Stops when dropped.
 #[derive(Debug)]
 pub struct FileDrops {
@@ -135,9 +136,6 @@ impl Target {
     }
 
     fn over(&self, at: &POINTL, allowed: DROPEFFECT) -> DROPEFFECT {
-        if !self.holds_files.load(Ordering::Relaxed) {
-            return DROPEFFECT_NONE;
-        }
         let mut point = POINT { x: at.x, y: at.y };
         // SAFETY: a valid pointer to a point.
         let _ = unsafe { ScreenToClient(self.hwnd(), &mut point) };
@@ -145,7 +143,7 @@ impl Target {
         if lock(&self.last).replace(point) != Some(point) {
             self.tell(Dragged::Over(point));
         }
-        if self.shared.welcome.load(Ordering::Relaxed) {
+        if self.holds_files.load(Ordering::Relaxed) && self.shared.welcome.load(Ordering::Relaxed) {
             effect(allowed)
         } else {
             DROPEFFECT_NONE

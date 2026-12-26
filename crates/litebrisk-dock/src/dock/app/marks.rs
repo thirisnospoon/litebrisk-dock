@@ -51,9 +51,11 @@ impl Dock {
             let windows = item.windows.iter().chain(&item.elsewhere);
             windows.filter_map(|window| self.marks.get(window))
         };
+        let badged = of_windows().find(|marks| marks.badge.is_some());
         Marks {
             progress: of_windows().find_map(|marks| marks.progress),
-            badge: of_windows().find_map(|marks| marks.badge.clone()),
+            badge: badged.and_then(|marks| marks.badge.clone()),
+            count: badged.and_then(|marks| marks.count),
         }
     }
 }

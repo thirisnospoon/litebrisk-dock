@@ -8,6 +8,7 @@ mod minimizing;
 mod product;
 mod supervisor;
 mod taskbar;
+mod wallpaper;
 
 use std::process::ExitCode;
 
@@ -26,6 +27,8 @@ fn main() -> ExitCode {
         ["--dock"] => dock::run(false),
         ["--dock", product::BESIDE] => dock::run(true),
         [dock::ICONS] => dock::run_icons(),
+        [dock::WALLPAPER] => dock::run_wallpaper(),
+        [dock::LOOK] => dock::run_look(),
         [product::RESTORE_TASKBAR] => taskbar::run_restore(),
         // A GUI program has no console to print usage to; the exit code says it.
         _ => ExitCode::from(2),

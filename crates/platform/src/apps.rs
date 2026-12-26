@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, RegisterShellHookWindow,
     SC_CLOSE, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindowAsync, WM_SYSCOMMAND,
-    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
 
@@ -187,6 +187,52 @@ pub fn bounds(window: WindowId) -> Option<RectPx> {
     Some(rect.into())
 }
 
+/// A window in front of another one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Above {
+    pub window: WindowId,
+    pub bounds: RectPx,
+    /// It stays in front of windows that are not topmost themselves.
+    pub topmost: bool,
+}
+
+/// The windows of other programs seen in front of `window` that reach into `place`, the front
+/// one first. Those that let clicks through are left out: they are layers over the whole screen.
+#[must_use]
+pub fn above(window: WindowId, place: RectPx) -> Vec<Above> {
+    let mut handles: Vec<HWND> = Vec::new();
+    // SAFETY: `collect` runs only during the call and receives a pointer to `handles`, which
+    // outlives it. A failed enumeration leaves what was collected.
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM((&raw mut handles) as isize)) };
+    handles
+        .into_iter()
+        .take_while(|&hwnd| hwnd != window.hwnd())
+        .filter_map(|hwnd| {
+            // SAFETY: plain queries on a window handle, here and below; a window that has gone
+            // is not visible.
+            if !unsafe { IsWindowVisible(hwnd) }.as_bool() || is_own(hwnd) || cloaked(hwnd) {
+                return None;
+            }
+            // SAFETY: as above.
+            let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+            let id = WindowId::of(hwnd)?;
+            if ex_style & WS_EX_TRANSPARENT.0 != 0 || is_minimized(id) || is_desktop(hwnd) {
+                return None;
+            }
+            let bounds = bounds(id)?;
+            let reaches = bounds.left < place.right
+                && bounds.right > place.left
+                && bounds.top < place.bottom
+                && bounds.bottom > place.top;
+            reaches.then_some(Above {
+                window: id,
+                bounds,
+                topmost: ex_style & WS_EX_TOPMOST.0 != 0,
+            })
+        })
+        .collect()
+}
+
 /// Gives the focus to the desktop, as when its last window closes. Left to itself Windows
 /// passes the focus of a window that goes away to the next one in the stack, even on another
 /// virtual desktop, and switches there.
@@ -294,7 +340,7 @@ impl Desktops {
     }
 }
 
-fn cloaked(hwnd: HWND) -> bool {
+pub(crate) fn cloaked(hwnd: HWND) -> bool {
     let mut cloaked = 0u32;
     // SAFETY: `cloaked` is a writable u32, the size DWMWA_CLOAKED returns.
     unsafe {
@@ -391,7 +437,7 @@ impl Process {
     }
 
     /// The process of a window; `None` when it cannot be asked.
-    fn of(hwnd: HWND) -> Option<Self> {
+    pub(crate) fn of(hwnd: HWND) -> Option<Self> {
         let mut pid = 0;
         // SAFETY: a valid out pointer; a window that has gone leaves 0.
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };

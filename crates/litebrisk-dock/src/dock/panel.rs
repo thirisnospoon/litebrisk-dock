@@ -14,6 +14,8 @@ pub(crate) enum Part {
     Tray(usize),
     /// The keyboard layout in use.
     Language,
+    /// How busy the PC is.
+    Load,
     /// Opens Windows' list of networks.
     Network,
     Sound,
@@ -54,6 +56,8 @@ pub(crate) struct Widths {
     pub(crate) language: f32,
     /// The charge and the battery's sign; 0 without a battery, and then it has no slot.
     pub(crate) battery: f32,
+    /// Whether the load shows.
+    pub(crate) load: bool,
     /// Whether the sign of a newer version shows.
     pub(crate) update: bool,
     pub(crate) clock: f32,
@@ -80,6 +84,9 @@ pub(crate) fn arrange(shown: usize, widths: Widths) -> (Vec<Slot>, f32) {
             Part::Language,
             widths.language + 2.0 * style::STATUS_PADDING,
         );
+    }
+    if widths.load {
+        push(Part::Load, style::PANEL_SLOT);
     }
     push(Part::Network, style::PANEL_SLOT);
     push(Part::Sound, style::PANEL_SLOT);

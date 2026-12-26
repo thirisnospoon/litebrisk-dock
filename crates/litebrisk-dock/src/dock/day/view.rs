@@ -16,6 +16,7 @@ use store::Log;
 use store::settings::Town;
 
 use super::agenda::{self, Done, Job, Listener};
+use super::notices::Notices;
 use super::page::{Model, Page, Piece, Side, Target, WIDTH};
 use super::{Click, Wish};
 use crate::dock::draw::{LARGE_FILL, draw_background, rounded};
@@ -38,9 +39,6 @@ const RADIUS: f32 = 12.0;
 const MOST_TYPED: usize = 60;
 /// One notch of the wheel.
 const NOTCH: i32 = 120;
-/// Where the weather is from.
-const SOURCE: &str = "https://open-meteo.com/";
-
 pub(super) struct View {
     compositor: Compositor,
     fonts: Fonts,
@@ -96,6 +94,7 @@ impl View {
             town: click.town.clone(),
             forecast: None,
             settings: false,
+            notices: None,
             typed: String::new(),
             found: Vec::new(),
             note: None,
@@ -218,6 +217,11 @@ impl View {
                     self.model.found = found;
                 }
                 Done::Found(Err(problem)) => self.model.note = Some((sentence(&problem), true)),
+                Done::Notices(found) => {
+                    if let Some(notices) = &mut self.model.notices {
+                        notices.receive(found);
+                    }
+                }
                 Done::Problem(problem) => self.log.warn(format_args!("calendar: {problem}")),
             }
             self.stale = true;
@@ -446,13 +450,37 @@ impl View {
                 self.model.settings = true;
                 self.model.note = None;
             }
-            Target::Back => self.model.settings = false,
+            Target::Back if self.model.settings => self.model.settings = false,
+            Target::Back => self.model.notices = None,
             Target::Notifications => {
+                self.model.notices = Some(Notices::default());
+                let _ = self.agenda.send(Job::Notices);
+            }
+            Target::MoreNotices => {
+                if let Some(notices) = &mut self.model.notices {
+                    notices.turn(1);
+                }
+            }
+            Target::Open(id) => {
+                let app = self.model.notices.as_ref().and_then(|all| all.app_of(id));
+                if let Some(app) = app {
+                    self.wishes.push(Wish::Program(app));
+                    let _ = self.agenda.send(Job::Dismiss(vec![id]));
+                    self.leave(false);
+                }
+            }
+            Target::Dismiss(ids) => {
+                if let Some(notices) = &mut self.model.notices {
+                    notices.forget(&ids);
+                }
+                let _ = self.agenda.send(Job::Dismiss(ids));
+            }
+            Target::WindowsList => {
                 self.wishes.push(Wish::Notifications);
                 self.leave(false);
             }
-            Target::Source => {
-                self.wishes.push(Wish::Page(SOURCE));
+            Target::Site(address) => {
+                self.wishes.push(Wish::Page(address));
                 self.leave(false);
             }
             Target::AddCopied => {
@@ -498,7 +526,9 @@ impl View {
     fn key(&mut self, window: WindowRef, key: u16) {
         let day = |by| self.model.chosen.plus(by);
         match key {
-            VK_ESCAPE if self.model.settings => self.run(window, Target::Back),
+            VK_ESCAPE if self.model.settings || self.model.notices.is_some() => {
+                self.run(window, Target::Back)
+            }
             VK_ESCAPE => {
                 self.leave(true);
             }
@@ -527,7 +557,7 @@ impl View {
                 self.model.typed.pop();
                 self.stale = true;
             }
-            _ if self.model.settings => {}
+            _ if self.model.settings || self.model.notices.is_some() => {}
             VK_LEFT => self.choose(day(-1)),
             VK_RIGHT => self.choose(day(1)),
             VK_UP => self.choose(day(-7)),
@@ -546,7 +576,13 @@ impl View {
         self.wheel += by;
         let months = self.wheel / NOTCH;
         self.wheel -= months * NOTCH;
-        if months != 0 {
+        if months == 0 {
+            return;
+        }
+        if let Some(notices) = &mut self.model.notices {
+            notices.turn(months);
+            self.stale = true;
+        } else {
             self.choose(self.model.chosen.plus_months(months));
         }
     }

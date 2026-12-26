@@ -2,6 +2,7 @@
 
 mod app;
 mod arrivals;
+mod banners;
 mod day;
 mod draw;
 mod file_labels;
@@ -11,6 +12,7 @@ mod geometry;
 mod launchpad;
 mod layouts;
 mod level_panel;
+mod look;
 mod menu;
 mod menus;
 mod options;
@@ -22,7 +24,9 @@ mod sides;
 mod status;
 mod style;
 mod switcher;
+mod turning;
 mod unfold;
+mod wallpaper;
 mod worker;
 
 use std::process::ExitCode;
@@ -35,6 +39,7 @@ use platform::window::{Options, Window};
 use crate::product;
 use app::{Dock, Spot};
 use arrivals::Arrivals;
+use banners::Banners;
 use day::DayPanel;
 use domain::switching::Command;
 use genie::Genie;
@@ -42,9 +47,11 @@ use launchpad::Launchpad;
 pub(crate) use launchpad::{ICONS, run_icons};
 use layouts::LayoutPanel;
 use level_panel::LevelPanel;
+pub(crate) use look::{LOOK, run as run_look};
 use menus::SystemMenus;
 use sides::Sides;
 use switcher::Switcher;
+pub(crate) use wallpaper::{WALLPAPER, run as run_wallpaper};
 
 /// The longest wait for a compositor tick; it normally returns within one refresh.
 const FRAME_LIMIT: Duration = Duration::from_millis(100);
@@ -62,6 +69,7 @@ pub(crate) fn run(beside: bool) -> ExitCode {
     let mut genie = Genie::new(Rc::clone(&log));
     let mut menus = SystemMenus::new(Rc::clone(&log));
     let mut arrivals = Arrivals::new(Rc::clone(&log));
+    let mut banners = Banners::new(Rc::clone(&log));
     let mut sides = Sides::new(Rc::clone(&log));
     let options = Options {
         class: product::DOCK_CLASS,
@@ -101,6 +109,8 @@ pub(crate) fn run(beside: bool) -> ExitCode {
         drew |= run_day(&window, &mut day);
         drew |= run_genie(&window, &sides, &mut genie);
         drew |= run_arrivals(&window, &mut arrivals);
+        let cards = window.with(|dock, _| dock.wants_notice_cards());
+        drew |= banners.frame(cards == Some(true), &window.as_ref().waker());
         drew |= menus.frame(window.with(|dock, _| dock.take_menus()).flatten());
         window.with(Dock::arrive_when_ready);
         if drew {
@@ -108,6 +118,7 @@ pub(crate) fn run(beside: bool) -> ExitCode {
         }
     };
     drop(menus);
+    drop(banners);
     drop(arrivals);
     drop(genie);
     drop(day);
@@ -167,6 +178,15 @@ fn run_genie(window: &Window<Dock>, sides: &Sides, genie: &mut Genie) -> bool {
         .filter_map(|dock| dock.with(|dock, _| dock.take_motions()))
         .flatten()
         .collect();
+    if let Some(turned) = window.with(|dock, _| dock.take_turned()).flatten() {
+        genie.turn(turned, window.as_ref());
+    }
+    for (on, turned) in sides.docks().filter_map(|dock| {
+        dock.with(|dock, on| Some((on, dock.take_turned()?)))
+            .flatten()
+    }) {
+        genie.turn(turned, on);
+    }
     let Some(style) = window.with(|dock, _| dock.minimize_style()).flatten() else {
         return genie.frame();
     };
@@ -243,6 +263,9 @@ fn run_switcher(window: &Window<Dock>, switcher: &mut Switcher) -> bool {
     }
     if !takes_keys {
         switcher.cancel();
+    }
+    if let Some(chosen) = switcher.take_chosen() {
+        window.with(|dock, _| dock.turn_to(chosen));
     }
     if due {
         switcher.show();

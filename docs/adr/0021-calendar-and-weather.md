@@ -18,7 +18,8 @@ weather there when a town is set. "Notifications" in it opens Windows' panel; Wi
   Outlook a published ICS link, iCloud a public calendar. Every service that publishes one works,
   without an account in the dock and without a program registered with Google or Microsoft.
 - Read only. The dock cannot change a calendar with such an address.
-- The user copies the address and presses "Add the copied address". The clipboard is read on that
+- Two buttons open the settings of Google Calendar and Outlook in the browser. The user copies the
+  address there and presses "Add the copied address". The clipboard is read on that
   click and at no other time. The address is tried first and saved only when a calendar comes back.
 - Whoever has the address can read the calendar, so it is a secret: it is kept in Windows
   Credential Manager under `<product>/calendar/<number>`, never in `settings.json` or the log.

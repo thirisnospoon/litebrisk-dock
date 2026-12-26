@@ -134,7 +134,7 @@ impl Dock {
         }
     }
 
-    fn open_previews(&mut self, window: WindowRef, name: &str) {
+    pub(super) fn open_previews(&mut self, window: WindowRef, name: &str) {
         self.preview_wait(window, None);
         let Some(index) = self.items.iter().position(|item| item.name == name) else {
             return self.close_previews(window);
@@ -214,6 +214,48 @@ impl Dock {
         }
         self.apply_hit_region(window);
         self.dirty = true;
+    }
+
+    /// Follows a drag from another program, which Windows does not report as the pointer.
+    /// `Some` while it is on the previews, with the window of the picture under it.
+    pub(super) fn drag_on_previews(
+        &mut self,
+        window: WindowRef,
+        point: PointPx,
+    ) -> Option<Option<WindowId>> {
+        if !self.previews_open() {
+            return None;
+        }
+        let inside = self.on_previews(point);
+        let on = self.preview_hit(point).filter(|_| inside);
+        let shot = on.and_then(|(Hit::Card(index) | Hit::Close(index))| {
+            Some((index, self.previews.shots.get(index)?.window))
+        });
+        // The button that closes a window does nothing for a drag.
+        let hover = shot.map(|(index, _)| Hit::Card(index));
+        if hover != self.previews.hover {
+            self.previews.hover = hover;
+            self.show_preview_highlight();
+        }
+        let over = self.item_at(point).and_then(|index| self.items.get(index));
+        match over.filter(|_| !inside).map(|item| item.name.as_str()) {
+            Some(name) if self.previews.item.as_deref() != Some(name) => {
+                self.close_previews(window);
+            }
+            None if !inside => self.preview_wait(window, Some(Wait::Close)),
+            _ => self.preview_wait(window, None),
+        }
+        inside.then(|| shot.map(|(_, target)| target))
+    }
+
+    /// The drag may come back over the gap between the dock and them.
+    pub(super) fn drag_left_previews(&mut self, window: WindowRef) {
+        if self.previews_open() {
+            if self.previews.hover.take().is_some() {
+                self.show_preview_highlight();
+            }
+            self.preview_wait(window, Some(Wait::Close));
+        }
     }
 
     /// The app's windows may be others than those shown.

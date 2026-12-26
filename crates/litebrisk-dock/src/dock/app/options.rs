@@ -3,16 +3,17 @@
 //! stays put. Letting go draws the icons at the new size, takes the edge at the new height and
 //! saves the settings.
 
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use platform::PointPx;
 use platform::window::WindowRef;
 use store::Look;
-use store::settings::MinimizeAnimation;
+use store::settings::{Landscape, MinimizeAnimation};
 
 use super::Dock;
 use super::area::View;
-use crate::dock::options::{Control, Page, SliderDrag, Steps};
+use crate::dock::options::{AUTOSTART_REFUSED, Control, Page, SliderDrag, Steps, WEATHER_NO_TOWN};
 use crate::dock::worker::{Job, Worker};
 
 /// How long the end of the session waits for Task Scheduler's answer.
@@ -74,8 +75,19 @@ impl Dock {
             Control::CheckUpdates => u32::from(self.settings.check_updates),
             Control::IdleUpdates => u32::from(self.settings.idle_updates),
             Control::VolumePanel => u32::from(self.settings.volume_panel),
+            Control::SwitchAnimation => u32::from(self.settings.switch_animation),
+            Control::NoticeCards => u32::from(self.settings.notice_cards),
+            Control::QuickLook => u32::from(self.settings.quick_look),
+            Control::LoadIcon => u32::from(self.settings.load_icon),
+            Control::WindowPlaces => u32::from(self.settings.window_places),
             Control::SoftMenus => u32::from(self.settings.soft_menus),
             Control::BluetoothCard => u32::from(self.settings.bluetooth_card),
+            Control::LivingWallpaper => u32::from(self.settings.living_wallpaper),
+            Control::Landscape => Landscape::ALL
+                .iter()
+                .position(|&one| one == self.settings.landscape)
+                .map_or(0, |at| at as u32),
+            Control::LandscapeWeather => u32::from(self.shows_weather()),
             Control::Back | Control::Group(_) => 0,
         }
     }
@@ -96,6 +108,10 @@ impl Dock {
             Control::MagnifiedSize => self.look().magnification,
             Control::Autostart => self.autostart.on.is_some(),
             Control::IdleUpdates => self.settings.check_updates,
+            Control::Landscape => self.settings.living_wallpaper,
+            Control::LandscapeWeather => {
+                self.settings.living_wallpaper && self.settings.weather.is_some()
+            }
             _ => true,
         }
     }
@@ -186,8 +202,18 @@ impl Dock {
         }
     }
 
-    pub(super) fn autostart_refused(&self) -> bool {
-        self.autostart.refused
+    /// What the row of a setting says when that is not its name.
+    pub(super) fn option_label(&self, control: Control) -> Option<Cow<'static, str>> {
+        match control {
+            Control::Autostart => self.autostart.refused.then_some(AUTOSTART_REFUSED.into()),
+            Control::LivingWallpaper => self.wallpaper.label(),
+            Control::LandscapeWeather => self
+                .settings
+                .weather
+                .is_none()
+                .then_some(WEATHER_NO_TOWN.into()),
+            _ => None,
+        }
     }
 
     /// Asks whether the dock starts at sign-in, after changing it when `turn` says so.
@@ -271,5 +297,15 @@ impl Dock {
     /// A client point's distance from the settings view's left edge, in DIPs.
     pub(super) fn along_options(&self, point: PointPx) -> f32 {
         (point.x as f32 - self.overflow_rect().left) / self.geometry.scale
+    }
+
+    /// The landscape whose picture is at a client point.
+    pub(super) fn landscape_at(&self, point: PointPx) -> usize {
+        let from_top = (point.y as f32 - self.overflow_rect().top) / self.geometry.scale;
+        let row = self.notifications.page.span(Control::Landscape);
+        let y = from_top - row.map_or(0.0, |(top, _)| top);
+        let count = Control::Landscape.choices().len();
+        let pictures = self.notifications.page.pictures();
+        pictures.at(self.along_options(point), y, count)
     }
 }

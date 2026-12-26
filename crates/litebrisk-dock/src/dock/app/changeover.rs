@@ -96,6 +96,7 @@ impl Dock {
         self.notifications.stop_watching_keys();
         self.taken_keys = None;
         self.minimizing = None;
+        self.wallpaper.leave(false, &self.log);
         self.drops = None;
         self.watch = None;
         self.windows = None;

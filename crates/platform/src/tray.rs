@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteDC, DeleteObject, GdiFlush, HBITMAP, HDC, HGDIOBJ, SelectObject,
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetObjectW, HBITMAP, HDC, HGDIOBJ,
+    SelectObject,
 };
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -24,14 +25,15 @@ use windows::Win32::UI::Shell::{SHFreeShared, SHLockShared, SHUnlockShared};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CREATESTRUCTW, CopyIcon, CreateWindowExW, DI_NORMAL, DefWindowProcW,
     DestroyIcon, DestroyWindow, DispatchMessageW, DrawIconEx, EVENT_OBJECT_REORDER, FindWindowExW,
-    FindWindowW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, GetWindowThreadProcessId, HICON,
-    HWND_BROADCAST, HWND_TOPMOST, IsWindow, KillTimer, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SendNotifyMessageW, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
-    WM_COPYDATA, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCCREATE,
-    WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    FindWindowW, GWLP_USERDATA, GetIconInfo, GetMessageW, GetWindowLongPtrW,
+    GetWindowThreadProcessId, HICON, HWND_BROADCAST, HWND_TOPMOST, ICONINFO, IsWindow, KillTimer,
+    MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW,
+    SendNotifyMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos, TranslateMessage,
+    WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCCREATE, WM_NCDESTROY, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -237,6 +239,39 @@ impl IconImage {
     /// Whether both are known to show the same pixels.
     fn looks_like(&self, other: &Self) -> bool {
         self.fingerprint.is_some() && self.fingerprint == other.fingerprint
+    }
+
+    /// The icon at the size its program drew it, to be scaled with a better filter than GDI's.
+    pub fn own_pixels(&self) -> Result<Pixels> {
+        self.pixels(self.own_size()?.clamp(1, MAX_ICON_SIZE))
+    }
+
+    fn own_size(&self) -> Result<u32> {
+        const ACTION: &str = "read the size of an icon";
+        let mut info = ICONINFO::default();
+        // SAFETY: the owned icon and a valid out pointer.
+        unsafe { GetIconInfo(self.handle, &mut info) }.context(ACTION)?;
+        // The call makes both bitmaps for the caller. An icon in black and white has only a mask.
+        let _mask = OwnedBitmap(info.hbmMask);
+        let _color = OwnedBitmap(info.hbmColor);
+        let bitmap = if info.hbmColor.is_invalid() {
+            info.hbmMask
+        } else {
+            info.hbmColor
+        };
+        let mut shape = BITMAP::default();
+        // SAFETY: a live bitmap, and a buffer of the size given.
+        let read = unsafe {
+            GetObjectW(
+                bitmap.into(),
+                size_of::<BITMAP>() as i32,
+                Some((&raw mut shape).cast()),
+            )
+        };
+        if read == 0 {
+            return Err(Error::last(ACTION));
+        }
+        Ok(shape.bmWidth.unsigned_abs())
     }
 
     /// The icon `size` pixels square, premultiplied BGRA. Drawn twice, on black and on white,
@@ -838,6 +873,10 @@ unsafe extern "system" fn tray_proc(
     };
     match message {
         WM_COPYDATA => copy_data(state, wparam, lparam),
+        WM_COMMAND => {
+            pass_command(wparam, lparam);
+            LRESULT(0)
+        }
         WM_FULL_SCREEN_BLOCK => {
             let _ = free_block(lparam);
             LRESULT(0)
@@ -891,6 +930,7 @@ unsafe extern "system" fn tray_proc(
 fn claim(hwnd: HWND, state: &State) {
     CLAIM.set((hwnd, false));
     watch_reorder(state);
+    taskband::lead(hwnd);
     let behind = raise(hwnd);
     let ahead = !behind || first() == Some(hwnd);
     let held_back = if ahead {
@@ -1119,6 +1159,22 @@ fn free_block(lparam: LPARAM) -> bool {
 /// anything else would be taken for a pointer or a handle of this process.
 pub(crate) fn is_shared_block(lparam: LPARAM) -> bool {
     (0xC000..=0xFFFF).contains(&lparam.0)
+}
+
+/// Passes a command for the taskbar on to Explorer's. `Shell.Application` sends "Run",
+/// "minimize all" and others to the first `Shell_TrayWnd`, which is the host's.
+fn pass_command(wparam: WPARAM, lparam: LPARAM) {
+    let Some(explorer) = taskbar::primary() else {
+        return;
+    };
+    let mut process = 0;
+    // SAFETY: `process` is a valid out pointer; a window that has gone gives 0.
+    unsafe { GetWindowThreadProcessId(explorer, Some(&mut process)) };
+    // Else a dialog Explorer opens would stay behind the other windows.
+    // SAFETY: a plain call; it fails when this process may not set the foreground itself.
+    let _ = unsafe { AllowSetForegroundWindow(process) };
+    // SAFETY: posts two numbers.
+    let _ = unsafe { PostMessageW(Some(explorer), WM_COMMAND, wparam, lparam) };
 }
 
 /// Sends the message on to Explorer's tray window and returns its answer; 0 when Explorer has
@@ -1469,8 +1525,13 @@ mod tests {
         // SAFETY: a shared system icon; it is copied, not destroyed.
         let shared = unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap();
         let image = IconImage::copy(shared.0 as usize as u32).unwrap();
-        let pixels = image.pixels(32).unwrap();
-        assert_eq!(pixels.data.len(), 32 * 32 * 4);
+        let pixels = image.own_pixels().unwrap();
+        // 32 at 100 % scale, more above.
+        assert!(pixels.width >= 32 && pixels.width == pixels.height);
+        assert_eq!(
+            pixels.data.len(),
+            (pixels.width * pixels.height * 4) as usize
+        );
         let alphas: Vec<u8> = pixels
             .data
             .as_chunks::<4>()

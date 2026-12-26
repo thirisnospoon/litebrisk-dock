@@ -49,7 +49,8 @@ fn check(graph: &Graph) -> Vec<String> {
         let allowed: &[&str] = match name {
             "domain" | "product" => &[],
             APP => &[
-                "calendar", "domain", "platform", "product", "store", "update", "weather",
+                "calendar", "domain", "platform", "product", "scenery", "store", "update",
+                "weather",
             ],
             SETUP | "update" => &["domain", "platform", "product"],
             TOOLS => &["domain", "platform", "product", SETUP, "update"],

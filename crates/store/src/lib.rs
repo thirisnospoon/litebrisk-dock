@@ -12,7 +12,7 @@ pub mod settings;
 
 use std::path::{Path, PathBuf};
 
-pub use journal::{AnimationState, Journal, TaskbarState};
+pub use journal::{AnimationState, Journal, TaskbarState, WallpaperState};
 pub use log::{Level, Log};
 pub use settings::{Look, MonitorSettings, Pin, Place, Settings};
 
@@ -112,6 +112,11 @@ impl DataDir {
     }
 
     #[must_use]
+    pub fn wallpaper_journal(&self) -> Journal<WallpaperState> {
+        Journal::new(&self.root, journal::WALLPAPER_FILE)
+    }
+
+    #[must_use]
     pub fn settings_path(&self) -> PathBuf {
         self.root.join(settings::FILE)
     }
@@ -130,6 +135,12 @@ impl DataDir {
     #[must_use]
     pub fn icon_cache_path(&self) -> PathBuf {
         self.root.join(cache::PINS_FILE)
+    }
+
+    /// The living wallpaper: the shape of the landscape and the next pictures (ADR 0033).
+    #[must_use]
+    pub fn wallpaper(&self) -> PathBuf {
+        self.root.join("wallpaper")
     }
 
     /// Where an update is downloaded to.

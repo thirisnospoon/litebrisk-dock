@@ -97,6 +97,14 @@ pub(crate) const BATTERY_SPACE: f32 = 6.0;
 pub(crate) const BATTERY_CASE: Color = Color::rgba(255, 255, 255, 0.5);
 /// The sign over the charged part.
 pub(crate) const BATTERY_INK: Color = Color::rgba(24, 24, 28, 0.95);
+/// The two bars of the load, each of so many steps, and the room between them.
+pub(crate) const LOAD_BAR: (f32, f32) = (5.0, 15.0);
+pub(crate) const LOAD_GAP: f32 = 3.0;
+pub(crate) const LOAD_STEPS: u8 = 15;
+/// From this step on the PC has little left.
+pub(crate) const LOAD_FULL: u8 = 13;
+/// The height of a bar in the menu of the load.
+pub(crate) const READING_BAR: f32 = 6.0;
 /// Room on each side of the clock's text inside its slot.
 pub(crate) const CLOCK_PADDING: f32 = 8.0;
 pub(crate) const TEXT_FONT: &str = "Segoe UI Variable Text";
@@ -124,6 +132,9 @@ pub(crate) const KNOB_ON_FILL: Color = Color::rgba(34, 34, 40, 0.95);
 /// A button at rest in a menu, and the corners of buttons and highlights.
 pub(crate) const BUTTON_FILL: Color = Color::rgba(255, 255, 255, 0.1);
 pub(crate) const HIGHLIGHT_RADIUS: f32 = 6.0;
+/// The small pictures of the landscapes, and the ring around the chosen one.
+pub(crate) const PICTURE_RADIUS: f32 = 4.0;
+pub(crate) const PICTURE_RING: f32 = 1.5;
 pub(crate) const TRACK_HEIGHT: f32 = 4.0;
 pub(crate) const THUMB: f32 = 14.0;
 /// The opacity of a setting that does not apply now, such as the magnified size while
@@ -141,7 +152,14 @@ pub(crate) const DAY_COLOR: Color = Color::rgba(255, 255, 255, 0.6);
 pub(crate) const HOVER_FILL: Color = Color::rgba(255, 255, 255, 0.10);
 pub(crate) const PRESSED_FILL: Color = Color::rgba(255, 255, 255, 0.18);
 /// Marks on an icon, as parts of its edge: the badge, and the bar that shows progress.
-pub(crate) const APP_BADGE: f32 = 0.42;
+pub(crate) const APP_BADGE: f32 = 0.36;
+/// A badge with a number, as parts of the icon at rest: its height, how far it goes over the
+/// icon's edges, and the size of the digits.
+pub(crate) const COUNT_HEIGHT: f32 = 0.41;
+pub(crate) const COUNT_OUT: f32 = 0.07;
+pub(crate) const COUNT_TEXT: f32 = 0.29;
+pub(crate) const COUNT_COLOR: Color = Color::rgba(235, 62, 54, 1.0);
+pub(crate) const MOST_COUNTED: u32 = 99;
 pub(crate) const PROGRESS_WIDTH: f32 = 0.8;
 pub(crate) const PROGRESS_HEIGHT: f32 = 0.1;
 /// Where the bar ends, from the icon's top.

@@ -5,7 +5,7 @@
 <h1 align="center">Litebrisk Dock: a lightweight, open-source dock for Windows 11</h1>
 
 <p align="center">
-  <b>A macOS-style dock and launchpad in place of the taskbar. One 2.1 MB program, about 15 MB of memory.</b><br>
+  <b>A macOS-style dock and launchpad in place of the taskbar. One 3 MB program, about 16 MB of memory.</b><br>
   A fast, native taskbar replacement written in Rust, for people who like a smooth dock
   but not a browser engine running behind it.
 </p>
@@ -26,11 +26,11 @@
 
 ![Litebrisk Dock on Windows 11: icons grow under the pointer as it moves along the dock](docs/images/litebrisk-dock-demo.webp)
 
-| | Litebrisk Dock 0.3.0 | Limit checked before each release |
+| | Litebrisk Dock 0.4.0 | Limit checked before each release |
 |---|---|---|
-| Size of the program | **2.1 MB** | 3 MB |
-| Process start to the dock on screen | **117 ms** | 150 ms |
-| Memory while idle (private working set) | **15 MB** | 25 MB |
+| Size of the program | **2.96 MB** | 3 MB |
+| Process start to the dock on screen | **134 ms** | 150 ms |
+| Memory while idle (private working set) | **16 MB** | 25 MB |
 
 <sub>Median of three launches on one laptop, details in [Performance and memory usage](#performance-and-memory-usage).</sub>
 
@@ -44,7 +44,7 @@ It works offline, has no account and no telemetry, and keeps everything it store
 folder. Looking for updates is off until you turn it on.
 
 > [!WARNING]
-> **Litebrisk Dock is new (version 0.3.x).** It is tested on one laptop with one monitor, so
+> **Litebrisk Dock is new (version 0.4.x).** It is tested on one laptop with one monitor, so
 > expect bugs on setups we have not seen. The gaps are listed in
 > [What it does not do (yet)](#what-it-does-not-do-yet). If the taskbar ever stays hidden,
 > [one command](#the-taskbar-did-not-come-back) brings it back.
@@ -92,7 +92,9 @@ The full list is in [docs/features.md](docs/features.md). In short:
   put on their taskbar button show on the icon.
 - Right click an app for what it offers on the Windows taskbar, such as a private window or a
   new chat, and for its recent files.
-- Drop a file on an app to open it with that app, or middle click for another window.
+- Drop a file on an app to open it with that app, or rest there while you drag: its window comes
+  forward, and you drop into the chat or folder you want. Middle click opens another window.
+- Turn the wheel over an app's icon to change the volume of that app alone.
 - A dock on every monitor, with the tray and the clock on the main one.
 - The Recycle Bin at the end of the dock, and a corner click that shows the desktop.
 
@@ -131,6 +133,18 @@ The full list is in [docs/features.md](docs/features.md). In short:
   iCal address, and the weather if you choose a town.
 - A card shows each Bluetooth device that connects, with its charge, once you turn it on.
   AirPods rise out of their case.
+- Notifications as cards in the dock's style, and two bars for the processor and the memory. Both
+  are off until you turn them on.
+
+**Desktop**
+
+![Four of the living wallpaper's nine landscapes: mountains, a volcano, pillars of rock and a glacier](docs/images/litebrisk-dock-wallpaper.webp)
+
+- A living wallpaper: nine landscapes in the light of the sun, the moon and the stars as they stand
+  over you, and with the weather of your town if you like. Your PC draws the pictures itself, a few
+  an hour, and nothing runs in between. Off until you turn it on.
+- Space on a selected file shows it without opening a program: pictures, PDF, films, sounds and
+  text. Off until you turn it on.
 
 ### What it does not do (yet)
 
@@ -147,12 +161,12 @@ The full list is in [docs/features.md](docs/features.md). In short:
 Measured with `cargo xtask budget` on the release build: Windows 11 Pro, AMD Ryzen 7 7735HS,
 28 GB RAM, one 1920×1080 monitor.
 
-| Metric | 0.3.0 | Limit |
+| Metric | 0.4.0 | Limit |
 |---|---|---|
-| `litebrisk-dock.exe` size | 2.1 MB | 3 MB |
-| Process start to the window on screen, median of three | 117 ms | 150 ms |
-| Dock process, idle, private working set | 15.3 MB | 25 MB |
-| Supervisor process, private working set | 1.4 MB | 3 MB |
+| `litebrisk-dock.exe` size | 2.96 MB | 3 MB |
+| Process start to the window on screen, median of three | 134 ms | 150 ms |
+| Dock process, idle, private working set | 16.0 MB | 25 MB |
+| Supervisor process, private working set | 1.5 MB | 3 MB |
 
 - The start depends on what else the PC does: medians of three launches have gone from 103 to
   184 ms on a nearly empty battery with other work running.
@@ -193,7 +207,7 @@ first run. Compare the file with `SHA256SUMS` from the release, then choose "Mor
 "Run anyway":
 
 ```powershell
-Get-FileHash .\litebrisk-dock-0.3.0-setup.exe
+Get-FileHash .\litebrisk-dock-0.4.0-setup.exe
 ```
 
 To remove it, use Settings > Apps > Installed apps. The taskbar comes back, and your settings
@@ -239,6 +253,7 @@ DirectComposition, Direct2D and DirectWrite, called from Rust through the
 | `platform` | Every Windows API call and all `unsafe` code |
 | `store` | Settings, the taskbar journal, the launchpad's order, logs |
 | `calendar`, `weather` | Reading calendars and forecasts, without I/O |
+| `scenery` | The landscapes of the living wallpaper and their shaders |
 | `setup` | The installer and uninstaller |
 | `update` | The check for a newer version, its signature and the download |
 | `product` | The product's name and paths, shared by the dock and the setup |
@@ -273,7 +288,7 @@ It hides it while the dock runs and puts it back on exit. It changes no system f
 Explorer keeps running: the desktop, folders and Windows shortcuts work as before.
 
 **How much RAM and CPU does it use?**
-About 15 MB for the dock and 1 MB for its supervisor. It draws only while something moves; see
+About 16 MB for the dock and 1.5 MB for its supervisor. It draws only while something moves; see
 [Performance and memory usage](#performance-and-memory-usage).
 
 **Does it use Electron or a browser engine?**
@@ -286,7 +301,8 @@ No. Its frame timing uses functions that came with Windows 11.
 It is free under GPL-3.0. It has no telemetry and no account. It uses the
 network only for what you turn on: "Check for updates" asks GitHub for the latest release once a
 day; while the calendar is open, it reads the calendars you added and asks Open-Meteo.com for the
-weather of the town you chose.
+weather of the town you chose. The living wallpaper asks for that weather about once an hour, if you
+turned that on.
 
 **Does it start with Windows?**
 If you turn it on, in the setup or in Dock settings. It is off by default.

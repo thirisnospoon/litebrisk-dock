@@ -37,7 +37,7 @@ pub(super) struct Status {
     volume_pressed: bool,
     network: Known<Network>,
     /// Raised when the sound or the network may have changed; `None` until they are watched.
-    signals: Option<(Signal, Signal)>,
+    pub(super) signals: Option<(Signal, Signal)>,
     power_watch: Option<PowerWatch>,
     /// While the user has the PC kept awake.
     awake: Option<KeepAwake>,

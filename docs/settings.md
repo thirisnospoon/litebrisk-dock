@@ -17,10 +17,31 @@ Language panel on Win+Space is off by default and listens in the same way
 (`docs/adr/0019-layout-panel.md`). On, the dock shows the keyboard layouts in its own panel.
 
 Minimize animation is Shrink by default, which keeps the window's proportions; Genie pours it into
-its icon along a curve. Windows' own animation for minimizing, maximizing and restoring windows is
-off meanwhile, and comes back with Off and when the dock exits
-(`docs/adr/0022-minimize-animation.md`). A program that starts grows out of its icon with the same
+its icon along a curve. Windows' own animation for minimizing is off meanwhile, and
+comes back with Off and when the dock exits (`docs/adr/0022-minimize-animation.md`). For maximizing
+and restoring with the mouse it stays (`docs/adr/0032-maximize-animation.md`). A program that starts grows out of its icon with the same
 animation (`docs/adr/0026-opening-windows.md`).
+
+Smooth window switching is on by default (`docs/adr/0027-smooth-switching.md`).
+
+Notification cards is off by default. On, the dock shows its own card over a new notification and hides
+Windows' banner under it (`docs/adr/0031-notifications.md`).
+
+Space shows the selected file is off by default. On, the dock listens for Space, and a file selected in
+File Explorer or on the desktop shows in a window of its own; `docs/adr/0030-quick-look.md` says what it
+hears.
+
+Living wallpaper is off by default. On, the desktop shows one of five landscapes in the light of the
+hour, drawn on this PC; your own wallpaper comes back when you turn it off or exit the dock. If you
+choose another wallpaper in Windows meanwhile, it turns itself off. Weather of your town, off by default
+too, needs the town set in the calendar and asks Open-Meteo.com for its weather once an hour
+(`docs/adr/0033-living-wallpaper.md`).
+
+Remember window places is off by default. On, windows go back to where they were when a set of monitors
+is there again (`docs/adr/0028-window-places.md`).
+
+Processor and memory is off by default. On, the dock reads how busy the PC is every two seconds while it
+can be seen (`docs/adr/0029-load-icon.md`).
 
 Rounded system menus is off by default. On, the right-click menus Windows draws for the desktop,
 File Explorer and other programs get round corners and open softly
@@ -56,8 +77,16 @@ dock closed:
   "layout_panel": false,
   "volume_panel": false,
   "minimize_animation": "shrink",
+  "switch_animation": true,
+  "window_places": false,
   "soft_menus": false,
   "bluetooth_card": false,
+  "living_wallpaper": false,
+  "landscape": "mountains",
+  "landscape_weather": false,
+  "notice_cards": false,
+  "quick_look": false,
+  "load_icon": false,
   "check_updates": false,
   "idle_updates": false,
   "monitor": "\\\\?\\DISPLAY#DEL4321#5&1a2b3c4d&0&UID256#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}",
@@ -86,8 +115,16 @@ dock closed:
 | `layout_panel` | Whether the dock shows its own panel of keyboard layouts for Win+Space | `false` |
 | `volume_panel` | Whether the volume and brightness keys show the dock's own panel | `false` |
 | `minimize_animation` | How windows go into their icons as they are minimized: `"shrink"`, `"genie"` or `"off"` | `"shrink"` |
+| `switch_animation` | Whether a window chosen in the dock or with its Alt+Tab fades in over the others | `true` |
+| `window_places` | Whether windows go back to where they were when a monitor is connected again | `false` |
 | `soft_menus` | Whether the menus Windows draws for other programs get round corners and open softly | `false` |
 | `bluetooth_card` | Whether a card shows each Bluetooth device that connects | `false` |
+| `living_wallpaper` | Whether the desktop shows a landscape in the light of the hour | `false` |
+| `landscape` | Which one: `"mountains"`, `"volcano"`, `"coast"`, `"canyon"`, `"forest"`, `"pillars"`, `"fjord"`, `"glacier"` or `"basalt"` | `"mountains"` |
+| `landscape_weather` | Whether it has the weather of the calendar's town | `false` |
+| `notice_cards` | Whether new notifications show as cards of the dock's | `false` |
+| `quick_look` | Whether Space shows the file selected in File Explorer | `false` |
+| `load_icon` | Whether bars next to the clock show how busy the processors and the memory are | `false` |
 | `check_updates` | Whether the dock asks GitHub once a day for a newer version | `false` |
 | `idle_updates` | Whether a newer version is installed by itself after five minutes without input; needs `check_updates` | `false` |
 | `skip_update` | The version that is not offered: skipped in the menu, or one that did not start | absent |

@@ -16,7 +16,7 @@ use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, GetKeyboardLayoutList, GetLastInputInfo, HKL, INPUT,
     INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, LASTINPUTINFO,
-    SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
@@ -224,20 +224,25 @@ fn register(device: RAWINPUTDEVICE) -> windows::core::Result<()> {
     unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) }
 }
 
-/// What is told of a key used in some program: whether it is a Windows key, and no more.
+/// What is told of a key used in some program: whether it is a Windows key, Space or one that
+/// types, and not which of those.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyUse {
     WindowsDown,
     WindowsUp,
+    SpaceDown,
+    TypingDown,
     OtherDown,
     OtherUp,
 }
 
 impl KeyUse {
     /// In the order of their values, as a message carries them.
-    pub(crate) const ALL: [Self; 4] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::WindowsDown,
         Self::WindowsUp,
+        Self::SpaceDown,
+        Self::TypingDown,
         Self::OtherDown,
         Self::OtherUp,
     ];
@@ -280,6 +285,9 @@ pub(crate) fn classify(key: VIRTUAL_KEY, up: bool) -> Option<KeyUse> {
         VK_LWIN | VK_RWIN if up => Some(KeyUse::WindowsUp),
         VK_LWIN | VK_RWIN => Some(KeyUse::WindowsDown),
         _ if up => Some(KeyUse::OtherUp),
+        VK_SPACE => Some(KeyUse::SpaceDown),
+        // Digits and letters, the number pad, and the signs of all layouts.
+        VIRTUAL_KEY(0x30..=0x5A | 0x60..=0x6F | 0xBA..=0xE2) => Some(KeyUse::TypingDown),
         _ => Some(KeyUse::OtherDown),
     }
 }
@@ -291,6 +299,13 @@ pub fn modifier_held() -> bool {
         // SAFETY: a plain value. The sign bit says that the key is down.
         unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 }
     })
+}
+
+/// Whether the right mouse button is held.
+#[must_use]
+pub fn right_button_held() -> bool {
+    // SAFETY: a plain value. The sign bit says that the button is down.
+    unsafe { GetAsyncKeyState(i32::from(VK_RBUTTON.0)) < 0 }
 }
 
 /// Whether a key or a mouse button other than the Windows keys is held.
@@ -342,6 +357,9 @@ mod tests {
         assert_eq!(classify(VK_RWIN, true), Some(KeyUse::WindowsUp));
         assert_eq!(classify(VK_SHIFT, false), Some(KeyUse::OtherDown));
         assert_eq!(classify(VIRTUAL_KEY(0x41), true), Some(KeyUse::OtherUp));
+        assert_eq!(classify(VIRTUAL_KEY(0x41), false), Some(KeyUse::TypingDown));
+        assert_eq!(classify(VK_SPACE, false), Some(KeyUse::SpaceDown));
+        assert_eq!(classify(VK_SPACE, true), Some(KeyUse::OtherUp));
         assert_eq!(classify(NO_KEY, false), None);
         assert_eq!(classify(VIRTUAL_KEY(SEQUENCE_PART), false), None);
     }

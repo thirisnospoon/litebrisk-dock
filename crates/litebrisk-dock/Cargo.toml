@@ -13,6 +13,7 @@ calendar.workspace = true
 domain.workspace = true
 platform.workspace = true
 product.workspace = true
+scenery.workspace = true
 store.workspace = true
 update.workspace = true
 weather.workspace = true
