@@ -3,6 +3,22 @@
 All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+## 0.4.1 - 2026-12-29
+
+- Alt+Shift shows the dock's language panel too: hold Alt and tap Shift to go on to the next language.
+  Ctrl+Shift does when it is the one chosen in Windows. The setting is now "Language panel when
+  switching".
+- The language panel goes away sooner.
+- A right click on a hidden tray icon keeps the hidden icons open while its menu is.
+- The label of a hidden tray icon shows above all of them and no longer covers the row above it.
+- The weather is in Celsius or Fahrenheit by the country set in Windows. It went by the format of dates
+  and numbers, so the American format showed Fahrenheit anywhere.
+- The living wallpaper stayed the same for an hour when the PC went to sleep while pictures were being
+  drawn. The right picture now comes shortly after the PC wakes and after a film or a game has ended.
+- The living wallpaper no longer falls behind while the processors are busy.
+
 ## 0.4.0 - 2026-12-26
 
 - While you drag a file, text or a picture, rest on an app in the dock: its window comes forward, so

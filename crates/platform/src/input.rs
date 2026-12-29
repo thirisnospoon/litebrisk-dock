@@ -249,7 +249,7 @@ impl KeyUse {
 }
 
 /// A key code Windows leaves unassigned and no keyboard sends.
-const NO_KEY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+pub(crate) const NO_KEY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 /// Stands in raw input for a part of a longer key sequence, not for a key.
 const SEQUENCE_PART: u16 = 0xFF;
 

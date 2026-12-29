@@ -7,14 +7,14 @@ raising it.
 | Measure | Limit | Measured |
 |---|---|---|
 | `litebrisk-dock.exe` size | 3 MB | 2.96 MB |
-| Dock process created to its window visible, median of 3 | 150 ms | 134 ms |
-| Dock process idle, private working set | 25 MB | 16.0 MB |
+| Dock process created to its window visible, median of 3 | 150 ms | 147 ms |
+| Dock process idle, private working set | 25 MB | 16.5 MB |
 | Supervisor process, private working set | 3 MB | 1.5 MB |
 | Cycles on the dock's own threads over 10 s, nothing changing | 0 | 0 |
 | Cycles in the supervisor over 10 s | 0 | 0 |
 
-Measured 2026-12-26 with the changes after 0.3.0, the living wallpaper among them, on the reference PC (Ryzen 7 7735HS, Radeon 680M,
-Windows 11), 1920×1080 at 100%, with the owner's usual programs open.
+Measured 2026-12-29 with version 0.4.1 on the reference PC (Ryzen 7 7735HS, Radeon 680M, Windows 11),
+1920×1200 at 125%, with the owner's usual programs open.
 
 The start depends on what else the PC does, so versions are compared by launching them in turn.
 Nine launches each on 2026-12-24 gave a median of 129 ms (113 to 132) for a build of that day and

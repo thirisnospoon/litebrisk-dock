@@ -12,12 +12,13 @@ use platform::input::{self, KeyUse, KeyWatch, KeyboardLayout};
 use platform::pictures;
 use platform::shell::Pixels;
 use platform::text::{Font, Fonts, Text};
-use platform::tray::{self, IconImage, IconKey, Press, TrayHost, TrayIcon};
+use platform::tray::{self, IconImage, IconKey, MenuOwner, Press, TrayHost, TrayIcon};
 use platform::window::{Button, Event, WindowRef};
 use platform::{PointPx, RectPx};
 
 use super::Dock;
 use super::drops::APPS_FOLDER;
+use super::lending::Lending;
 use super::load::Loads;
 use super::status::Status;
 use crate::dock::day::{Click, Wish};
@@ -133,6 +134,8 @@ pub(super) struct Notifications {
     panel: PanelWatch,
     /// The window that was in front before the dock was.
     previous: Option<apps::WindowId>,
+    /// A tray icon was pressed for its menu, whose program may have the focus.
+    pub(super) lending: Option<Lending>,
     /// The button pressed while its panel was open, so the release only closes it.
     dismissing: Option<Part>,
     /// When a button last went down over the area.
@@ -236,6 +239,7 @@ impl Notifications {
             activatable: false,
             panel: PanelWatch::default(),
             previous: None,
+            lending: None,
             dismissing: None,
             pressed_at: Instant::now(),
             focus_tries: 0,
@@ -862,6 +866,7 @@ impl Dock {
         if reset {
             self.notifications.view = View::Icons;
         }
+        self.end_lending(window);
         self.notifications.open = open;
         if open {
             self.notifications.opening.open();
@@ -1181,13 +1186,17 @@ impl Dock {
                 self.notifications
                     .panel
                     .activated(clicked, !program_in_front);
-                self.notifications.previous = previous;
+                // Back from an icon's menu, what was in front before it still counts.
+                if self.notifications.lending.is_none() || program_in_front {
+                    self.notifications.previous = previous;
+                }
+                self.end_lending(window);
                 true
             }
             Event::Deactivated => {
                 self.notifications.panel.deactivated(Instant::now());
                 self.cancel_slider(window);
-                if self.notifications.drag.is_none() {
+                if self.notifications.drag.is_none() && !self.lend_focus(window) {
                     self.set_overflow_open(window, false);
                 }
                 true
@@ -1252,7 +1261,10 @@ impl Dock {
             }
             (Some(index), Button::Right) => {
                 let at = self.screen_point(hit);
-                tray::press(&self.notifications.icons[index], Press::RightDown, at);
+                let icon = &self.notifications.icons[index];
+                let lending = Lending::new(MenuOwner::of(icon), Instant::now());
+                tray::press(icon, Press::RightDown, at);
+                self.notifications.lending = Some(lending);
             }
             (None, _) => {}
         }

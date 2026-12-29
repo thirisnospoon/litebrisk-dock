@@ -3,6 +3,7 @@
 pub mod apps;
 pub mod arrival;
 pub mod calc;
+pub mod chord;
 pub mod clock;
 pub mod devices;
 pub mod genie;

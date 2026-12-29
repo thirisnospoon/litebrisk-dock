@@ -11,6 +11,7 @@ mod cover;
 mod drops;
 mod keys;
 mod launches;
+mod lending;
 mod levels;
 mod load;
 mod looking;
@@ -92,6 +93,7 @@ use changeover::{ARRIVE_TIMER, Changeover};
 use drops::{HOLD_TIMER, Held};
 use keys::Keyed;
 use launches::{LAUNCH_TIMER, Launches};
+use lending::LENDING_TIMER;
 use levels::{FLYOUT_TIMER, Levels};
 use load::{BUSY_TIMER, LOAD_TIMER};
 use looking::Looking;
@@ -1846,10 +1848,13 @@ impl Dock {
                 self.update_clock(window);
                 self.note_places(window);
                 self.update_when_idle(window);
-                self.wallpaper.minute();
+                self.wallpaper.look();
             }
             Event::ClockChanged => self.update_clock(window),
-            Event::PowerChanged => self.update_battery(window),
+            Event::PowerChanged => {
+                self.update_battery(window);
+                self.wallpaper.look();
+            }
             Event::RecycleBinChanged => self.update_bin_icon(),
             Event::Wheel(turn) if self.tip.over.is_some() => self.turn_app_volume(window, turn),
             Event::Wheel(turn) => self.turn_volume(window, turn),
@@ -1857,6 +1862,7 @@ impl Dock {
             Event::Timer(TIP_TIMER) => self.tip_due(window),
             Event::Timer(TRAY_TIMER) => self.show_tray_icons(window),
             Event::Timer(PANEL_TIMER) => self.focus_panel(window),
+            Event::Timer(LENDING_TIMER) => self.lending_due(window),
             Event::VolumeKey(key) => self.press_volume(key),
             Event::KeyboardUsed(key) => self.key_used(window, key),
             Event::Timer(LANGUAGE_TIMER) => self.update_language(window),

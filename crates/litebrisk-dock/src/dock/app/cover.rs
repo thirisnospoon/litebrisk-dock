@@ -82,6 +82,7 @@ impl Dock {
             self.relayout(window);
             self.update_language(window);
             window.set_visible(true);
+            self.wallpaper.look();
         }
     }
 }

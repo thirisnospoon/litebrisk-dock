@@ -289,6 +289,25 @@ pub fn minimize(window: WindowId) {
     let _ = unsafe { ShowWindowAsync(window.hwnd(), SW_MINIMIZE) };
 }
 
+/// The windows a process shows now, of every kind.
+pub(crate) fn shown_by(process: u32) -> Vec<WindowId> {
+    let mut handles: Vec<HWND> = Vec::new();
+    // SAFETY: `collect` runs only during the call and receives a pointer to `handles`, which
+    // outlives it. A failed enumeration leaves what was collected.
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM((&raw mut handles) as isize)) };
+    handles
+        .into_iter()
+        .filter(|&hwnd| {
+            let mut owner = 0;
+            // SAFETY: `owner` is a valid out pointer; a window that has gone leaves it.
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner)) };
+            // SAFETY: a plain query on a window handle.
+            owner == process && unsafe { IsWindowVisible(hwnd) }.as_bool() && !cloaked(hwnd)
+        })
+        .filter_map(WindowId::of)
+        .collect()
+}
+
 /// Adds each window `EnumWindows` finds to the `Vec<HWND>` its parameter points to.
 pub(crate) unsafe extern "system" fn collect(hwnd: HWND, handles: LPARAM) -> BOOL {
     // SAFETY: `handles` is the pointer the caller passed, valid for the whole enumeration,

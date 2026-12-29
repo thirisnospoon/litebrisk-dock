@@ -328,6 +328,8 @@ impl Dock {
                 let rect = self.hit_rect(hit)?;
                 let top = match hit {
                     Hit::Slot(_) | Hit::Corner => geometry.panel_top,
+                    // Above all of the hidden icons, so it covers none of them.
+                    Hit::Cell(_) => self.overflow_rect().top,
                     _ => rect.top,
                 };
                 Some(((rect.left + rect.right) / 2.0, top - gap))

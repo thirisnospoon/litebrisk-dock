@@ -52,8 +52,8 @@ This page lists what works today.
   the windows back.
 - Win+1 to 9 open the apps by their place in the dock, with Shift another window, and Win+T moves
   over the dock with the arrows, once turned on in Dock settings.
-- Win+Space shows the keyboard layouts in a panel of the dock's own, with a frame that slides to
-  the next one, once turned on in Dock settings.
+- Win+Space and Alt+Shift show the keyboard layouts in a panel of the dock's own, with a frame that
+  slides to the next one, once turned on in Dock settings.
 - The first icon opens the launchpad: every installed program on the whole screen, in an
   order of its own. Start typing to search. Drag icons to arrange them, one onto another to
   make a folder. The search also finds your files by name and pages of Windows' settings, and

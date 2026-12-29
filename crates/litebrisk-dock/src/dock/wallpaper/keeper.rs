@@ -27,8 +27,9 @@ use weather::Forecast;
 
 use super::draw::WALLPAPER;
 use super::forecasts::{Forecasts, Step};
-use super::plan::{plan, scene_of, weather_of};
+use super::plan::{AHEAD, TURN, plan, scene_of, weather_of};
 use super::preview;
+use super::timing::{Retry, Silence};
 use crate::dock::day;
 use crate::wallpaper::WallpaperOwner;
 
@@ -41,14 +42,16 @@ const STALE: i64 = 20 * 60;
 /// The processors are in use for more than this: drawing waits, for [`MOST_WAIT`] at most.
 const BUSY: f32 = 0.6;
 const MOST_WAIT: Duration = Duration::from_secs(30 * 60);
-/// A drawing process that has shown nothing for so long hangs.
-const HANGS: Duration = Duration::from_secs(10 * 60);
+/// The picture on the desktop is out of date by more than this, in seconds: the PC has slept, or a
+/// film has filled the screen. The next one is drawn as if the user waited for it.
+const LATE: i64 = 2 * 60;
 /// How long one picture turns into the next, and how long when the user waits for it.
 const FADE: Duration = Duration::from_secs(4);
 const FADE_FIRST: Duration = Duration::from_millis(900);
 const REMOVE_TRIES: u32 = 20;
 const REMOVE_AGAIN: Duration = Duration::from_millis(50);
-const RETRY: Duration = Duration::from_secs(60 * 60);
+/// The network takes a moment after the PC has slept.
+const ASK_AGAIN: Duration = Duration::from_secs(10);
 
 /// What the user has chosen.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,7 +83,7 @@ enum Order {
     /// `None` gives the user's wallpaper back. With `true` the user waits for the first
     /// picture.
     Want(Option<Wanted>, bool),
-    Minute,
+    Look,
     /// The drawing process of this number has finished a picture, or ended.
     Drawn(u32, i64),
     Progress(u32, u32),
@@ -121,7 +124,7 @@ impl Keeper {
             forecasts: Forecasts::default(),
             load: None,
             waiting: None,
-            retry: None,
+            retry: Retry::default(),
             eager: false,
         };
         thread::Builder::new()
@@ -135,8 +138,9 @@ impl Keeper {
         self.send(Order::Want(wanted, now));
     }
 
-    pub(crate) fn minute(&self) {
-        self.send(Order::Minute);
+    /// To be called once a minute, and when the wallpaper may be seen again.
+    pub(crate) fn look(&self) {
+        self.send(Order::Look);
     }
 
     pub(crate) fn news(&self) -> Option<News> {
@@ -184,7 +188,7 @@ struct Work {
     load: Option<Counters>,
     /// Since when drawing waits for a busy PC.
     waiting: Option<Instant>,
-    retry: Option<Instant>,
+    retry: Retry,
     /// The user waits for the first picture.
     eager: bool,
 }
@@ -194,8 +198,7 @@ struct Painting {
     number: u32,
     /// Pictures still to come.
     left: usize,
-    /// When it last showed that it goes on.
-    alive: Instant,
+    silence: Silence,
     /// Dropping it ends the process.
     _job: Job,
 }
@@ -217,24 +220,27 @@ impl Work {
                     }
                 }
                 Order::Progress(number, percent) => {
-                    if self.painting.as_ref().is_some_and(|p| p.number == number) {
+                    let ours = self.painting.as_ref().is_some_and(|p| p.number == number);
+                    if ours && self.shown.is_none() {
                         self.tell(News::Preparing(percent));
                     }
                 }
-                Order::Minute => self.go_on(),
+                Order::Look => self.go_on(),
                 Order::Drawn(number, moment) => {
                     if let Some(painting) = self.painting.as_mut().filter(|p| p.number == number) {
-                        painting.alive = Instant::now();
+                        painting.silence = Silence::new(Instant::now());
                         painting.left = painting.left.saturating_sub(1);
                         self.ready.insert(moment);
                         self.show_due();
                     }
                 }
                 Order::Ended(number) => {
-                    if let Some(ended) = self.painting.take_if(|p| p.number == number)
-                        && ended.left > 0
-                    {
-                        self.give_up("the drawing process ended early");
+                    if let Some(ended) = self.painting.take_if(|p| p.number == number) {
+                        if ended.left > 0 {
+                            self.give_up("the drawing process ended early");
+                        } else {
+                            self.retry = Retry::default();
+                        }
                     }
                 }
                 Order::Forecast(town, answer) => self.received(&town, answer),
@@ -256,7 +262,7 @@ impl Work {
         self.painting = None;
         self.ready.clear();
         self.until = 0;
-        self.retry = None;
+        self.retry = Retry::default();
         self.waiting = None;
         self.forecasts
             .set_town(wanted.as_ref().and_then(|wanted| wanted.town.as_ref()));
@@ -326,7 +332,7 @@ impl Work {
     fn give_up(&mut self, why: &str) {
         self.painting = None;
         self.until = self.ready.last().copied().unwrap_or(0);
-        self.retry = Some(Instant::now() + RETRY);
+        self.retry.failed(Instant::now());
         self.tell(News::Problem(why.to_owned()));
         if self.shown.is_none() {
             self.tell(News::Failed);
@@ -338,8 +344,11 @@ impl Work {
             return;
         }
         self.show_due();
-        if let Some(painting) = &self.painting {
-            if painting.alive.elapsed() > HANGS {
+        // The PC has slept for so long that nothing it draws is for now. One that is only slow, as
+        // with a new shape, finishes.
+        self.painting.take_if(|_| now() - self.until > STALE);
+        if let Some(painting) = &mut self.painting {
+            if painting.silence.is_too_long(Instant::now()) {
                 self.give_up("the drawing process hangs");
             }
             return;
@@ -348,10 +357,9 @@ impl Work {
             self.load = None;
             return;
         }
-        if self.retry.is_some_and(|at| Instant::now() < at) || self.is_busy() {
+        if !self.retry.is_due(Instant::now()) || (!self.is_behind(0) && self.is_busy()) {
             return;
         }
-        self.retry = None;
         if !self.ask_forecast() {
             self.paint();
         }
@@ -378,6 +386,11 @@ impl Work {
         if let Err(error) = shown {
             self.tell(News::Problem(format!("the preview: {error}")));
         }
+    }
+
+    /// Whether the last picture drawn should have been followed by another this many seconds ago.
+    fn is_behind(&self, seconds: i64) -> bool {
+        self.shown.is_some() && now() - self.until >= seconds
     }
 
     /// Whether the PC works on something else, for a while at most.
@@ -409,10 +422,17 @@ impl Work {
             Step::Ask => {}
         }
         let (orders, asked) = (self.orders.clone(), town.clone());
+        let tries = if self.eager { 1 } else { 2 };
         let started = thread::Builder::new()
             .name("forecast".into())
             .spawn(move || {
-                let answer = day::ask_forecast(&asked, false);
+                let mut answer = day::ask_forecast(&asked, false);
+                for _ in 1..tries {
+                    if answer.is_err() {
+                        thread::sleep(ASK_AGAIN);
+                        answer = day::ask_forecast(&asked, false);
+                    }
+                }
                 // Nobody listens once the dock has left.
                 let _ = orders.send(Order::Forecast(asked, answer));
             });
@@ -468,13 +488,20 @@ impl Work {
             .forecasts
             .usable(Instant::now())
             .filter(|_| wanted.weather);
-        // After a gap the first picture is for this moment.
-        let plan = plan(place, self.until.max(now), now, self.weather, forecast);
+        // After a gap the first picture is for this moment, and the weather before it is forgotten.
+        let before = self.weather.filter(|_| ((now - self.until) as f32) < TURN);
+        // Without the weather that is wanted, only until it is asked for again.
+        let ahead = if wanted.weather && wanted.town.is_some() && forecast.is_none() {
+            0
+        } else {
+            AHEAD
+        };
+        let plan = plan(place, self.until.max(now), now + ahead, before, forecast);
         let job = scenery::Job {
             scene: scene_of(wanted.landscape),
             width: self.size.0,
             height: self.size.1,
-            eager: self.eager,
+            eager: self.eager || self.is_behind(LATE),
             pictures: plan.pictures,
         };
         match self.start(&job) {
@@ -502,7 +529,7 @@ impl Work {
         self.painting = Some(Painting {
             number,
             left: work.pictures.len(),
-            alive: Instant::now(),
+            silence: Silence::new(Instant::now()),
             _job: job,
         });
         Ok(())
@@ -538,7 +565,11 @@ impl Work {
                 self.remove_folder();
                 self.tell(News::OtherChosen);
             }
-            Err(error) => self.tell(News::Problem(error)),
+            Err(error) => {
+                // Explorer may be busy; tried again in a minute.
+                self.ready.insert(due);
+                self.tell(News::Problem(error));
+            }
         }
     }
 

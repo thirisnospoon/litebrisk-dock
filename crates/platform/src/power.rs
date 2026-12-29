@@ -19,8 +19,8 @@ use windows::Win32::System::Power::{
     SYSTEM_POWER_STATUS, SetThreadExecutionState, UnregisterPowerSettingNotification,
 };
 use windows::Win32::System::SystemServices::{
-    GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_POWER_SAVING_STATUS,
-    GUID_POWERSCHEME_PERSONALITY, NO_SUBGROUP_GUID,
+    GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_CONSOLE_DISPLAY_STATE,
+    GUID_POWER_SAVING_STATUS, GUID_POWERSCHEME_PERSONALITY, NO_SUBGROUP_GUID,
 };
 use windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_WINDOW_HANDLE;
 use windows::core::{GUID, PCSTR, s, w};
@@ -90,7 +90,8 @@ fn from_status(status: &SYSTEM_POWER_STATUS) -> Option<Battery> {
     })
 }
 
-/// Has a window hear of a new charge, power source or battery saver state as
+/// Has a window hear of a new charge, power source or battery saver state, and of the screen going
+/// on or off, as
 /// [`Event::PowerChanged`](crate::window::Event::PowerChanged). Stops when dropped.
 #[derive(Debug)]
 pub struct PowerWatch(Vec<HPOWERNOTIFY>);
@@ -102,6 +103,7 @@ impl PowerWatch {
             GUID_BATTERY_PERCENTAGE_REMAINING,
             GUID_ACDC_POWER_SOURCE,
             GUID_POWER_SAVING_STATUS,
+            GUID_CONSOLE_DISPLAY_STATE,
         ] {
             let recipient = HANDLE(window.hwnd().0);
             // SAFETY: a live window of this thread and a known setting; undone in `drop`.

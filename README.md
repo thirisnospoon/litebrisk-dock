@@ -26,11 +26,11 @@
 
 ![Litebrisk Dock on Windows 11: icons grow under the pointer as it moves along the dock](docs/images/litebrisk-dock-demo.webp)
 
-| | Litebrisk Dock 0.4.0 | Limit checked before each release |
+| | Litebrisk Dock 0.4.1 | Limit checked before each release |
 |---|---|---|
 | Size of the program | **2.96 MB** | 3 MB |
-| Process start to the dock on screen | **134 ms** | 150 ms |
-| Memory while idle (private working set) | **16 MB** | 25 MB |
+| Process start to the dock on screen | **147 ms** | 150 ms |
+| Memory while idle (private working set) | **16.5 MB** | 25 MB |
 
 <sub>Median of three launches on one laptop, details in [Performance and memory usage](#performance-and-memory-usage).</sub>
 
@@ -105,8 +105,8 @@ The full list is in [docs/features.md](docs/features.md). In short:
 - Rest the pointer on an icon to see the app's windows, live. Click one to go to it, or close
   it there.
 - Alt+Tab with live pictures, Win+1 to 9 for the apps in the dock, and panels of the dock's own
-  for keyboard layouts on Win+Space and for the volume and brightness keys. All are off until you
-  turn them on.
+  for keyboard layouts on Win+Space and Alt+Shift and for the volume and brightness keys. All are
+  off until you turn them on.
 
 **Launchpad**
 
@@ -159,13 +159,13 @@ The full list is in [docs/features.md](docs/features.md). In short:
 ## Performance and memory usage
 
 Measured with `cargo xtask budget` on the release build: Windows 11 Pro, AMD Ryzen 7 7735HS,
-28 GB RAM, one 1920×1080 monitor.
+28 GB RAM, one 1920×1200 monitor at 125%.
 
-| Metric | 0.4.0 | Limit |
+| Metric | 0.4.1 | Limit |
 |---|---|---|
 | `litebrisk-dock.exe` size | 2.96 MB | 3 MB |
-| Process start to the window on screen, median of three | 134 ms | 150 ms |
-| Dock process, idle, private working set | 16.0 MB | 25 MB |
+| Process start to the window on screen, median of three | 147 ms | 150 ms |
+| Dock process, idle, private working set | 16.5 MB | 25 MB |
 | Supervisor process, private working set | 1.5 MB | 3 MB |
 
 - The start depends on what else the PC does: medians of three launches have gone from 103 to
@@ -207,7 +207,7 @@ first run. Compare the file with `SHA256SUMS` from the release, then choose "Mor
 "Run anyway":
 
 ```powershell
-Get-FileHash .\litebrisk-dock-0.4.0-setup.exe
+Get-FileHash .\litebrisk-dock-0.4.1-setup.exe
 ```
 
 To remove it, use Settings > Apps > Installed apps. The taskbar comes back, and your settings

@@ -7,6 +7,7 @@ mod keeper;
 mod plan;
 mod preview;
 mod sharpen;
+mod timing;
 
 pub(crate) use draw::{WALLPAPER, run};
 pub(super) use keeper::{Keeper, News, Wanted};

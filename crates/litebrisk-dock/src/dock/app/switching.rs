@@ -1,10 +1,10 @@
 //! The dock's part in its own Alt+Tab (ADR 0013): when the keys are taken, and which windows
-//! there are. The part in Win+Space (ADR 0019) is the same.
+//! there are. The part in turning to another keyboard layout (ADR 0019) is the same.
 
 use domain::switching::Command;
 use platform::apps::{self, WindowId};
 use platform::input::{self, KeyboardLayout};
-use platform::taken_keys::{Taken, TakenKeys, Wanted};
+use platform::taken_keys::{LayoutChord, Taken, TakenKeys, Wanted};
 use platform::window::WindowRef;
 
 use super::Dock;
@@ -14,13 +14,15 @@ use crate::dock::switcher::{Candidate, OPEN_AFTER, Opening};
 pub(super) const SWITCH_TIMER: usize = 10;
 
 impl Dock {
-    /// Takes Alt+Tab, Win+1 to 9 and Win+T, and Win+Space, while their settings are on and no
-    /// program fills the screen.
+    /// Takes Alt+Tab, Win+1 to 9 and Win+T, and the keys that turn to another
+    /// keyboard layout, while their settings are on and no program fills the screen.
     pub(super) fn watch_switching(&mut self, window: WindowRef) {
+        let layouts = self.settings.layout_panel && self.has_layouts();
         let wanted = Wanted {
             switching: self.settings.alt_tab,
             shortcuts: self.settings.dock_keys,
-            layouts: self.settings.layout_panel && self.has_layouts(),
+            layouts,
+            layout_chord: layouts.then(LayoutChord::chosen).flatten(),
         };
         if self.covered || self.is_side() || wanted == Wanted::default() {
             self.taken_keys = None;

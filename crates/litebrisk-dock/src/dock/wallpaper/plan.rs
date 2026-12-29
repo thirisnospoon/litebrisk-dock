@@ -8,9 +8,9 @@ use store::settings::Landscape;
 use weather::{Forecast, Sky};
 
 /// How far ahead pictures are drawn, in seconds.
-const AHEAD: i64 = 60 * 60;
+pub(super) const AHEAD: i64 = 60 * 60;
 /// How long one weather takes to become another.
-const TURN: f32 = 40.0 * 60.0;
+pub(super) const TURN: f32 = 40.0 * 60.0;
 /// Warmer days than this melt the snow; in degrees Celsius.
 const COLD: f64 = 1.0;
 
@@ -24,12 +24,12 @@ pub(super) struct Plan {
     pub(super) weather: Weather,
 }
 
-/// The pictures from `from` on, at `now`. The weather goes from `before` to `forecast`; without
-/// a forecast it follows from the moment.
+/// The pictures from `from` on, one at least and up to `to`. The weather goes from `before` to
+/// `forecast`; without a forecast it follows from the moment.
 pub(super) fn plan(
     place: Place,
     from: i64,
-    now: i64,
+    to: i64,
     before: Option<Weather>,
     forecast: Option<Weather>,
 ) -> Plan {
@@ -38,7 +38,7 @@ pub(super) fn plan(
         until: from,
         weather: before.or(forecast).unwrap_or_default(),
     };
-    while plan.until < now + AHEAD {
+    while plan.pictures.is_empty() || plan.until < to {
         let moment = plan.until;
         let sky = sky::over(place, moment);
         let lasts = sky::lasts(&sky);
@@ -129,7 +129,7 @@ mod tests {
     fn pictures_follow_each_other_for_an_hour() {
         for hour in 0..24 {
             let now = NOW + hour * 3600;
-            let plan = plan(PLACE, now, now, None, None);
+            let plan = plan(PLACE, now, now + AHEAD, None, None);
             assert_eq!(plan.pictures[0].moment, now);
             assert!(plan.until >= now + AHEAD);
             assert!((4..=20).contains(&plan.pictures.len()));
@@ -139,7 +139,7 @@ mod tests {
                     .into_iter()
                     .all(|pair| pair[0].moment < pair[1].moment)
             );
-            let next = super::plan(PLACE, plan.until, plan.until - 600, None, None);
+            let next = super::plan(PLACE, plan.until, plan.until - 600 + AHEAD, None, None);
             assert_eq!(next.pictures[0].moment, plan.until);
         }
     }
@@ -147,9 +147,12 @@ mod tests {
     #[test]
     fn the_weather_turns_slowly_and_is_there_at_once_on_the_first_picture() {
         let rain = weather_of(&forecast(Sky::Rain, 12.0));
-        assert_eq!(plan(PLACE, NOW, NOW, None, Some(rain)).weather, rain);
+        assert_eq!(
+            plan(PLACE, NOW, NOW + AHEAD, None, Some(rain)).weather,
+            rain
+        );
         let clear = weather_of(&forecast(Sky::Clear, 12.0));
-        let first = plan(PLACE, NOW, NOW - AHEAD + 1, Some(clear), Some(rain));
+        let first = plan(PLACE, NOW, NOW, Some(clear), Some(rain));
         assert_eq!(first.pictures.len(), 1);
         assert!(first.weather.clouds > clear.clouds && first.weather.clouds < rain.clouds);
     }

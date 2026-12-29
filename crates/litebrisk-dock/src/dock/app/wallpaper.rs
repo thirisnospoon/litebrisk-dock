@@ -48,9 +48,10 @@ impl LivingWallpaper {
         }
     }
 
-    pub(super) fn minute(&self) {
+    /// To be called once a minute, and when the wallpaper may be seen again.
+    pub(super) fn look(&self) {
         if let Some(keeper) = &self.keeper {
-            keeper.minute();
+            keeper.look();
         }
     }
 

@@ -6,6 +6,8 @@ use scenery::chance::Weather;
 use store::settings::Town;
 
 const FRESH: Duration = Duration::from_secs(50 * 60);
+/// After a request that failed.
+const AGAIN: Duration = Duration::from_secs(5 * 60);
 /// An older forecast says nothing about now.
 const USABLE: Duration = Duration::from_secs(4 * 60 * 60);
 
@@ -18,6 +20,7 @@ pub(super) struct Forecasts {
     asked: Option<Instant>,
     /// Asked, and the answer has not come. The request has a time limit, so one always does.
     pending: bool,
+    failed: bool,
 }
 
 /// What to do before the next pictures are drawn.
@@ -51,7 +54,8 @@ impl Forecasts {
         if self.pending {
             return Step::Wait;
         }
-        if self.town.is_none() || self.asked.is_some_and(|at| now.duration_since(at) < FRESH) {
+        let wait = if self.failed { AGAIN } else { FRESH };
+        if self.town.is_none() || self.asked.is_some_and(|at| now.duration_since(at) < wait) {
             return Step::Draw;
         }
         self.asked = Some(now);
@@ -66,6 +70,7 @@ impl Forecasts {
             return false;
         }
         self.pending = false;
+        self.failed = weather.is_none();
         if let Some(weather) = weather {
             self.known = Some((weather, now));
         }
@@ -131,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_is_tried_again_when_the_user_chooses_and_not_each_minute() {
+    fn a_failure_is_tried_again_in_minutes_or_when_the_user_chooses() {
         let (berlin, now) = (town("Berlin"), Instant::now());
         let mut forecasts = of(&berlin);
         assert_eq!(forecasts.step(now), Step::Ask);
@@ -139,6 +144,8 @@ mod tests {
         assert_eq!(forecasts.step(now + Duration::from_secs(60)), Step::Draw);
         forecasts.chosen(now);
         assert_eq!(forecasts.step(now), Step::Ask);
+        assert!(forecasts.received(&berlin, None, now));
+        assert_eq!(forecasts.step(now + AGAIN), Step::Ask);
     }
 
     #[test]

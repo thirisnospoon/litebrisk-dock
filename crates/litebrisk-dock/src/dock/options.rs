@@ -241,7 +241,7 @@ impl Control {
             Self::WindowsKey => "Win key opens launchpad",
             Self::AltTab => "Alt+Tab with live pictures",
             Self::DockKeys => "Win+1 to 9 open dock apps",
-            Self::LayoutPanel => "Language panel on Win+Space",
+            Self::LayoutPanel => "Language panel when switching",
             Self::VolumePanel => "Volume and brightness panel",
             Self::Minimize => "Minimize animation",
             Self::SwitchAnimation => "Smooth window switching",

@@ -1,4 +1,4 @@
-//! The panel Win+Space shows (ADR 0019): the keyboard layouts in a row, with a frame that slides
+//! The panel Win+Space and Alt+Shift show (ADR 0019): the keyboard layouts in a row, with a frame that slides
 //! to the one turned to. Its window exists only while it is open.
 
 use std::rc::Rc;
@@ -20,10 +20,10 @@ use super::style;
 use crate::product;
 
 const OPEN_SETTLE: Duration = Duration::from_millis(280);
-const LEAVE_SETTLE: Duration = Duration::from_millis(240);
+const LEAVE_SETTLE: Duration = Duration::from_millis(180);
 const SLIDE_SETTLE: Duration = Duration::from_millis(280);
-/// How long the panel stays after the last turn once the Windows key is let go.
-const LINGER: Duration = Duration::from_millis(600);
+/// How long the panel stays after the last turn once the keys are let go.
+const LINGER: Duration = Duration::from_millis(350);
 /// How much smaller the panel is when it begins to open.
 const OPEN_SCALE: f32 = 0.06;
 const PADDING: f32 = 10.0;
@@ -42,9 +42,9 @@ const FAINT: f32 = 0.55;
 /// The part of the monitor's width the panel may take.
 const MOST_WIDTH: f32 = 0.9;
 
-/// Looks whether the Windows key is still held.
+/// Looks whether the key is still held.
 const CHECK_TIMER: usize = 1;
-const CHECK_EVERY: Duration = Duration::from_millis(100);
+const CHECK_EVERY: Duration = Duration::from_millis(50);
 
 /// What can be turned to.
 pub(super) struct Choice {
@@ -375,7 +375,7 @@ impl Handler for View {
     fn event(&mut self, _window: WindowRef, event: Event) {
         let leaves = match event {
             Event::Timer(CHECK_TIMER) => {
-                !taken_keys::windows_held() && self.turned.elapsed() >= LINGER
+                !taken_keys::layout_key_held() && self.turned.elapsed() >= LINGER
             }
             Event::DisplayChanged | Event::CloseRequested | Event::SessionEnding => true,
             _ => false,

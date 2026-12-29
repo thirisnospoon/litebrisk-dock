@@ -5,8 +5,8 @@ use std::time::Duration;
 use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows::Win32::Globalization::{
     DATE_LONGDATE, GEO_LATITUDE, GEO_LONGITUDE, GetDateFormatEx, GetGeoInfoEx, GetLocaleInfoEx,
-    GetTimeFormatEx, GetUserDefaultGeoName, LOCALE_IFIRSTDAYOFWEEK, LOCALE_IMEASURE,
-    LOCALE_SISO639LANGNAME, LOCALE_SSHORTESTDAYNAME1, TIME_NOSECONDS,
+    GetTimeFormatEx, GetUserDefaultGeoName, LOCALE_IFIRSTDAYOFWEEK, LOCALE_SISO639LANGNAME,
+    LOCALE_SSHORTESTDAYNAME1, TIME_NOSECONDS,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Time::{
@@ -194,6 +194,8 @@ pub struct Region {
     pub first_day: usize,
     /// The shortest names of the days, from Monday.
     pub days: [String; 7],
+    /// Whether the country set in Windows gives the weather in Fahrenheit. The formats do not
+    /// say: many people keep the American ones elsewhere.
     pub fahrenheit: bool,
     /// The language in two letters, as `en`.
     pub language: String,
@@ -210,19 +212,32 @@ pub fn region() -> Region {
     Region {
         first_day: read(LOCALE_IFIRSTDAYOFWEEK).parse().unwrap_or(0).min(6),
         days: std::array::from_fn(|day| read(LOCALE_SSHORTESTDAYNAME1 + day as u32)),
-        fahrenheit: read(LOCALE_IMEASURE) == "1",
+        fahrenheit: country().is_some_and(|name| uses_fahrenheit(&text(&name, name.len() as i32))),
         language: read(LOCALE_SISO639LANGNAME),
     }
+}
+
+/// The name of the country or region set in Windows, as `UA`, with its terminating NUL.
+fn country() -> Option<Vec<u16>> {
+    let mut name = [0u16; 16];
+    // SAFETY: the buffer comes with its length.
+    let len = unsafe { GetUserDefaultGeoName(&mut name) };
+    let len = usize::try_from(len).ok().filter(|&len| len > 1)?;
+    name.get(..len).map(<[u16]>::to_vec)
+}
+
+/// The United States, their territories and the few countries that do the same.
+fn uses_fahrenheit(country: &str) -> bool {
+    const COUNTRIES: [&str; 14] = [
+        "US", "AS", "GU", "MP", "PR", "UM", "VI", "BS", "BZ", "FM", "KY", "LR", "MH", "PW",
+    ];
+    COUNTRIES.contains(&country)
 }
 
 /// The latitude and longitude of the middle of the region set in Windows, in degrees.
 #[must_use]
 pub fn region_middle() -> Option<(f64, f64)> {
-    let mut name = [0u16; 16];
-    // SAFETY: the buffer comes with its length.
-    if unsafe { GetUserDefaultGeoName(&mut name) } <= 1 {
-        return None;
-    }
+    let name = country()?;
     let read = |what| {
         let mut buffer = [0u16; 32];
         // SAFETY: a name with its terminating NUL; the buffer comes with its length.
@@ -270,6 +285,17 @@ mod tests {
         assert!(time.chars().any(|c| c.is_ascii_digit()), "{time}");
         assert!(date.chars().any(|c| c.is_ascii_digit()), "{date}");
         assert!(long_date().chars().count() > date.chars().count());
+    }
+
+    #[test]
+    fn the_country_decides_on_the_degrees() {
+        assert!(uses_fahrenheit("US") && uses_fahrenheit("PR"));
+        for country in ["UA", "GB", "CA", "DE", ""] {
+            assert!(!uses_fahrenheit(country));
+        }
+        let name = country().unwrap();
+        let name = text(&name, name.len() as i32);
+        assert!(!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric()));
     }
 
     #[test]

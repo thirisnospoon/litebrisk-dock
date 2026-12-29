@@ -31,9 +31,12 @@ nothing runs.
   while the sun is near the horizon, every 10 by day and 15 at night. A picture is deleted once another
   is shown.
 - A thread of the dock knows which picture is due. It wakes with the dock's clock, once a minute, and
-  has no timer of its own.
+  has no timer of its own. It looks as well when the screen goes on and when a program no longer fills
+  the screen.
+- When the picture on the desktop is out of date by then, the first of the next ones is drawn as after a
+  click, and the rest in the background. The weather of before the gap is forgotten.
 - Nothing is drawn or shown while a program fills a screen or battery saver is on. While the
-  processors are busy drawing waits, for half an hour at most.
+  processors are busy drawing waits, but not past the last picture there is.
 - Shaders are compiled when the dock is built and are part of the executable.
 
 ### From one picture to the next
@@ -90,9 +93,14 @@ added to the journal with the picture it shows. Turning the setting off deletes 
 ## Failure modes
 
 - No graphics card for Direct3D 11, or one that is reset meanwhile: the picture on the screen stays,
-  the log says why, and the next try is an hour later.
-- The process hangs: it is killed when it has finished no picture for ten minutes. It writes
+  the log says why, and the next try is 5 minutes later, then 10, up to an
+  hour.
+- The process hangs: it is killed when it has finished no picture for ten minutes in which the PC was
+  awake. It writes
   to a temporary file and renames it, so a picture is whole or not there.
+- No forecast, as just after sleep: it is asked for again after ten seconds and then every five minutes.
+  Until it comes the last one is used for four hours, and then the sky has weather of its own, drawn
+  one picture at a time.
 - The shape on disk is damaged, of another version or made by other shaders: its header and size are
   checked, and it is computed again.
 - The disk is full: as without a graphics card.

@@ -31,6 +31,8 @@ weather there when a town is set. "Notifications" in it opens Windows' panel; Wi
 - From Open-Meteo, which needs no key. Off until the user types a town and picks it from the
   answers. The town and its coordinates are in `settings.json`; the place of the PC is not looked
   up. The request has the coordinates to two decimals, nothing about the user or the PC.
+- In Fahrenheit when the country set in Windows is one that uses it, else in Celsius. The regional
+  format does not decide: many people keep the American one elsewhere.
 - Its data are under CC BY 4.0, so the panel names Open-Meteo. Its free service is for
   non-commercial use, which this program is.
 

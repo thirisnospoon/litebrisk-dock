@@ -71,6 +71,14 @@ icons are shown is kept in `settings.json` by a name that outlives the program's
 icon's GUID, else the program's path and the icon's number. An icon whose program cannot be
 read stays hidden.
 
+A program takes the focus to open its icon's menu. After a right click the hidden icons therefore
+stay open while the program is in front and shows a window it did not show before the press: menus
+are windows, Windows' own and those programs draw themselves. When that window has gone and nothing
+else has come to the front, the dock takes the focus back, and lets the program bring a window
+forward for what was chosen. The icons close as before when a window the user can turn to comes to
+the front, and when no menu is seen within a second: taking the focus then could close one that the
+dock does not recognize.
+
 A click on an icon is delivered as Explorer delivers it, on release, since a press may
 start a drag: the program's callback message,
 in the format of the icon's `NOTIFYICON_VERSION`, after `AllowSetForegroundWindow` for the

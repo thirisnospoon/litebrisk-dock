@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "calendar"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "cc"
@@ -24,7 +24,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "domain"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "embed-resource"
@@ -82,7 +82,7 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "litebrisk-dock"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "calendar",
  "domain",
@@ -103,7 +103,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "platform"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "domain",
  "thiserror",
@@ -122,7 +122,7 @@ dependencies = [
 
 [[package]]
 name = "product"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "quote"
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "scenery"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "platform",
  "serde",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "setup"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "embed-resource",
  "platform",
@@ -227,7 +227,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "store"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "domain",
  "serde",
@@ -324,7 +324,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "update"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "platform",
  "product",
@@ -354,7 +354,7 @@ dependencies = [
 
 [[package]]
 name = "weather"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -523,7 +523,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "platform",
  "product",

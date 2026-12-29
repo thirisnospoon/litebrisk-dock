@@ -151,8 +151,8 @@ pub struct Settings {
     pub alt_tab: bool,
     /// Whether Win+1 to 9 and Win+T are for the dock instead of the hidden taskbar.
     pub dock_keys: bool,
-    /// Whether the dock shows its own panel of keyboard layouts for Win+Space instead of
-    /// Windows'.
+    /// Whether the dock shows its own panel of keyboard layouts for Win+Space and Alt+Shift
+    /// instead of Windows'.
     pub layout_panel: bool,
     /// Whether the volume keys show the dock's own panel instead of Windows'.
     pub volume_panel: bool,

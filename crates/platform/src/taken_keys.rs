@@ -1,5 +1,5 @@
-//! Hears Alt+Tab (ADR 0013), Win+1 to 9 and Win+T (ADR 0016) and Win+Space (ADR 0019) before
-//! Windows does. The one place that is called for every key; nothing about a key leaves it but
+//! Hears Alt+Tab (ADR 0013), Win+1 to 9 and Win+T (ADR 0016), and Win+Space and Alt+Shift
+//! (ADR 0019) before Windows does. The one place that is called for every key; nothing about a key leaves it but
 //! [`Taken`] and [`KeyUse`](crate::input::KeyUse).
 
 use std::cell::RefCell;
@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use domain::chord::{self, Chord};
 use domain::shortcuts::{self, Shortcut, Shortcuts};
 use domain::switching::{Command, Key, Stroke, Switching};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -18,9 +19,9 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VIRTUAL_KEY, VK_0, VK_1, VK_9, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT,
-    VK_LMENU, VK_LWIN, VK_MENU, VK_Q, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RWIN, VK_SHIFT, VK_SPACE,
-    VK_T, VK_TAB, VK_UP,
+    GetAsyncKeyState, VIRTUAL_KEY, VK_0, VK_1, VK_9, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LCONTROL,
+    VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_Q, VK_RCONTROL, VK_RETURN, VK_RIGHT,
+    VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_T, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_UP, MSG,
@@ -31,7 +32,7 @@ use windows::core::PCWSTR;
 
 use crate::error::Context;
 use crate::window::{Waker, WindowRef};
-use crate::{Error, Result, input};
+use crate::{Error, Result, input, install};
 
 /// How long the commands may wait for the window's thread before new switches go to Windows.
 const PATIENCE: Duration = Duration::from_millis(500);
@@ -45,6 +46,55 @@ pub struct Wanted {
     pub shortcuts: bool,
     /// Win+Space.
     pub layouts: bool,
+    /// What Windows itself takes for the next layout besides.
+    pub layout_chord: Option<LayoutChord>,
+}
+
+/// The two keys that turn to the next layout when nothing else is pressed with them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutChord {
+    /// The left Alt.
+    AltShift,
+    CtrlShift,
+}
+
+impl LayoutChord {
+    /// The one chosen in Windows' settings, under "Input language hot keys".
+    #[must_use]
+    pub fn chosen() -> Option<Self> {
+        Self::from_setting(
+            install::read_string(r"Keyboard Layout\Toggle", "Language Hotkey").as_deref(),
+        )
+    }
+
+    /// Windows writes nothing until the user has changed it.
+    fn from_setting(value: Option<&str>) -> Option<Self> {
+        match value {
+            None | Some("1") => Some(Self::AltShift),
+            Some("2") => Some(Self::CtrlShift),
+            Some(_) => None,
+        }
+    }
+
+    fn key(self) -> VIRTUAL_KEY {
+        match self {
+            Self::AltShift => VK_LMENU,
+            Self::CtrlShift => VK_CONTROL,
+        }
+    }
+
+    fn has(self, key: VIRTUAL_KEY) -> bool {
+        (key == VK_LMENU) == (self == Self::AltShift)
+    }
+
+    /// The modifiers that make it another combination.
+    fn others(self) -> [VIRTUAL_KEY; 4] {
+        let other = match self {
+            Self::AltShift => VK_CONTROL,
+            Self::CtrlShift => VK_LMENU,
+        };
+        [other, VK_RMENU, VK_LWIN, VK_RWIN]
+    }
 }
 
 /// What was pressed.
@@ -81,6 +131,7 @@ impl TakenKeys {
             switching: wanted.switching.then(Switching::default),
             shortcuts: (wanted.shortcuts || wanted.layouts)
                 .then(|| Shortcuts::new(wanted.shortcuts, wanted.layouts)),
+            chord: wanted.layout_chord.map(|keys| (keys, Chord::default())),
             sender,
             waker: window.waker(),
             shared: Arc::clone(&shared),
@@ -134,6 +185,7 @@ impl Drop for TakenKeys {
 struct Listener {
     switching: Option<Switching>,
     shortcuts: Option<Shortcuts>,
+    chord: Option<(LayoutChord, Chord)>,
     sender: Sender<Taken>,
     waker: Waker,
     shared: Arc<Shared>,
@@ -145,6 +197,16 @@ impl Listener {
         let key = VIRTUAL_KEY(event.vkCode as u16);
         if let Some(used) = input::classify(key, event.flags.contains(LLKHF_UP)) {
             self.waker.key_used(used);
+        }
+        if let Some((keys, chord)) = &mut self.chord
+            && let Some(stroke) = chord_stroke(event, *keys)
+            && chord.stroke(stroke, self.shared.is_ready())
+        {
+            // The keys themselves pass. With a key in between Windows takes them for a longer
+            // combination and does not turn as well.
+            input::send_no_key();
+            let turn = Shortcut::Layout { forward: true };
+            self.pass_on(Some(Taken::Shortcut(turn)));
         }
         if let Some(keys) = &mut self.shortcuts
             && let Some(stroke) = shortcut_stroke(event)
@@ -268,6 +330,33 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+/// `None` for the key that means nothing.
+fn chord_stroke(event: &KBDLLHOOKSTRUCT, keys: LayoutChord) -> Option<chord::Stroke> {
+    let code = VIRTUAL_KEY(event.vkCode as u16);
+    if code == input::NO_KEY {
+        return None;
+    }
+    let hold = keys.key();
+    let (key, partner) = match code {
+        VK_LSHIFT | VK_RSHIFT => (chord::Key::Shift, Some(hold)),
+        // AltGr is the right Alt, and types.
+        VK_LMENU | VK_LCONTROL | VK_RCONTROL if keys.has(code) => {
+            (chord::Key::Hold, Some(VK_SHIFT))
+        }
+        _ => (chord::Key::Other, None),
+    };
+    let down = !event.flags.contains(LLKHF_UP);
+    // Asked only for the keys of the chord going down, so other keys cost next to nothing.
+    let asked = partner.filter(|_| down);
+    Some(chord::Stroke {
+        key,
+        down,
+        again: asked.is_some() && is_held(code),
+        partner: asked.is_some_and(is_held),
+        other: asked.is_some() && keys.others().into_iter().any(is_held),
+    })
+}
+
 /// `None` for a key that is in no shortcut.
 fn shortcut_stroke(event: &KBDLLHOOKSTRUCT) -> Option<shortcuts::Stroke> {
     const DIGITS: std::ops::RangeInclusive<u16> = VK_1.0..=VK_9.0;
@@ -317,6 +406,12 @@ pub fn windows_held() -> bool {
     [VK_LWIN, VK_RWIN].into_iter().any(is_held)
 }
 
+/// Whether a key is held that the layouts are turned through with.
+#[must_use]
+pub fn layout_key_held() -> bool {
+    windows_held() || [VK_LMENU, VK_CONTROL].into_iter().any(is_held)
+}
+
 /// Whether Alt is held, for a release that may not have been heard.
 #[must_use]
 pub fn alt_held() -> bool {
@@ -352,6 +447,35 @@ mod tests {
                 _ => None,
             };
             assert_eq!(key, expected);
+        }
+    }
+
+    #[test]
+    fn the_chord_is_the_one_chosen_in_windows() {
+        let chosen = LayoutChord::from_setting;
+        assert_eq!(chosen(None), Some(LayoutChord::AltShift));
+        assert_eq!(chosen(Some("1")), Some(LayoutChord::AltShift));
+        assert_eq!(chosen(Some("2")), Some(LayoutChord::CtrlShift));
+        // None, and the key under Esc.
+        assert_eq!([chosen(Some("3")), chosen(Some("4"))], [None, None]);
+    }
+
+    #[test]
+    fn only_the_keys_of_the_chord_are_told_apart() {
+        let key = |code, chord| chord_stroke(&event(code, LLKHF_UP), chord).map(|s| s.key);
+        for (chord, holds) in [
+            (LayoutChord::AltShift, vec![VK_LMENU]),
+            (LayoutChord::CtrlShift, vec![VK_LCONTROL, VK_RCONTROL]),
+        ] {
+            for code in (0..=0xFF).map(VIRTUAL_KEY) {
+                let expected = match code {
+                    input::NO_KEY => None,
+                    VK_LSHIFT | VK_RSHIFT => Some(chord::Key::Shift),
+                    _ if holds.contains(&code) => Some(chord::Key::Hold),
+                    _ => Some(chord::Key::Other),
+                };
+                assert_eq!(key(code, chord), expected);
+            }
         }
     }
 

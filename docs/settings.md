@@ -13,8 +13,9 @@ front; `docs/adr/0013-alt-tab.md` says what it reads.
 Win+1 to 9 open dock apps is off by default too, and listens in the same way
 (`docs/adr/0016-dock-keys.md`).
 
-Language panel on Win+Space is off by default and listens in the same way
-(`docs/adr/0019-layout-panel.md`). On, the dock shows the keyboard layouts in its own panel.
+Language panel when switching is off by default and listens in the same way
+(`docs/adr/0019-layout-panel.md`). On, Win+Space and Alt+Shift show the keyboard layouts in the
+dock's own panel. With Ctrl+Shift chosen in Windows' settings, that is the one.
 
 Minimize animation is Shrink by default, which keeps the window's proportions; Genie pours it into
 its icon along a curve. Windows' own animation for minimizing is off meanwhile, and
@@ -112,7 +113,7 @@ dock closed:
 | `windows_key` | Whether the Windows key pressed alone opens the launchpad | `true` |
 | `alt_tab` | Whether the dock shows its own switcher for Alt+Tab | `false` |
 | `dock_keys` | Whether Win+1 to 9 and Win+T are for the dock | `false` |
-| `layout_panel` | Whether the dock shows its own panel of keyboard layouts for Win+Space | `false` |
+| `layout_panel` | Whether the dock shows its own panel of keyboard layouts for Win+Space and Alt+Shift | `false` |
 | `volume_panel` | Whether the volume and brightness keys show the dock's own panel | `false` |
 | `minimize_animation` | How windows go into their icons as they are minimized: `"shrink"`, `"genie"` or `"off"` | `"shrink"` |
 | `switch_animation` | Whether a window chosen in the dock or with its Alt+Tab fades in over the others | `true` |

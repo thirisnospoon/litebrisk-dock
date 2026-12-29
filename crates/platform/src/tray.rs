@@ -25,7 +25,7 @@ use windows::Win32::UI::Shell::{SHFreeShared, SHLockShared, SHUnlockShared};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CREATESTRUCTW, CopyIcon, CreateWindowExW, DI_NORMAL, DefWindowProcW,
     DestroyIcon, DestroyWindow, DispatchMessageW, DrawIconEx, EVENT_OBJECT_REORDER, FindWindowExW,
-    FindWindowW, GWLP_USERDATA, GetIconInfo, GetMessageW, GetWindowLongPtrW,
+    FindWindowW, GWLP_USERDATA, GetForegroundWindow, GetIconInfo, GetMessageW, GetWindowLongPtrW,
     GetWindowThreadProcessId, HICON, HWND_BROADCAST, HWND_TOPMOST, ICONINFO, IsWindow, KillTimer,
     MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG,
     SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW,
@@ -37,7 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::apps::WindowId;
+use crate::apps::{self, WindowId};
 use crate::error::Context;
 use crate::shell::Pixels;
 use crate::taskband::{self, Marks, Taskband};
@@ -416,6 +416,82 @@ pub fn double_click_time() -> Duration {
     Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }))
 }
 
+/// The program of an icon that is about to be pressed for its menu.
+#[derive(Debug, Default)]
+pub struct MenuOwner {
+    process: u32,
+    /// Its windows that showed before the press.
+    before: Vec<WindowId>,
+}
+
+/// What is in front once a program was told of a press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InFront {
+    /// The program, with a menu open.
+    Menu,
+    /// A window of the program the user can turn to.
+    Window,
+    /// The program, showing nothing new, or no window at all.
+    Nothing,
+    /// Another program, or this one.
+    Another,
+}
+
+impl MenuOwner {
+    #[must_use]
+    pub fn of(icon: &TrayIcon) -> Self {
+        let process = process_of(icon.owner());
+        Self {
+            process,
+            before: apps::shown_by(process),
+        }
+    }
+
+    #[must_use]
+    pub fn in_front(&self) -> InFront {
+        // SAFETY: no arguments.
+        let front = unsafe { GetForegroundWindow() };
+        if front.is_invalid() {
+            return InFront::Nothing;
+        }
+        if process_of(front) != self.process {
+            return InFront::Another;
+        }
+        if WindowId::of(front).is_some_and(apps::is_user_window) {
+            return InFront::Window;
+        }
+        // Programs draw their menus in windows of their own as often as Windows does it for
+        // them, and those are not always the active window.
+        let shows_more = apps::shown_by(self.process)
+            .into_iter()
+            .any(|window| !self.before.contains(&window));
+        if shows_more {
+            InFront::Menu
+        } else {
+            InFront::Nothing
+        }
+    }
+
+    /// Lets the program bring a window to the front, until the user's next input. Works while
+    /// this process may do so itself.
+    pub fn allow_forward(&self) {
+        allow_forward(self.process);
+    }
+}
+
+fn allow_forward(process: u32) {
+    // SAFETY: a plain call; it fails when this process may not set the foreground itself.
+    let _ = unsafe { AllowSetForegroundWindow(process) };
+}
+
+/// 0 for a window that has gone.
+fn process_of(window: HWND) -> u32 {
+    let mut process = 0;
+    // SAFETY: `process` is a valid out pointer; a window that has gone leaves it.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    process
+}
+
 /// Tells the icon's program about a press, as Explorer would, at `at` in screen pixels. The
 /// program may bring a window or a menu forward: this process lets it, since the press was
 /// its user's.
@@ -424,14 +500,11 @@ pub fn press(icon: &TrayIcon, press: Press, at: PointPx) {
         return;
     }
     let owner = icon.owner();
-    let mut process = 0;
-    // SAFETY: `process` is a valid out pointer; a window that has gone gives 0.
-    unsafe { GetWindowThreadProcessId(owner, Some(&mut process)) };
+    let process = process_of(owner);
     if process == 0 {
         return;
     }
-    // SAFETY: a plain call; it fails when this process may not set the foreground itself.
-    let _ = unsafe { AllowSetForegroundWindow(process) };
+    allow_forward(process);
     let follow_up = icon.version >= VERSION_3;
     let messages: &[u32] = match press {
         Press::LeftDown => &[WM_LBUTTONDOWN],
